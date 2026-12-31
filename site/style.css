@@ -99,3 +99,7 @@ input{width:100%;background:var(--paper);border:1px solid var(--soft);border-rad
 main:has(.note.long) header{height:56px}
 main:has(.note.long) .line{min-height:44px}
 .note.long{padding-bottom:2px;line-height:15px}
+#more .value{font-variant-numeric:tabular-nums}
+.lower .value small{font-weight:400}
+.detail a{display:inline-flex;min-height:44px;align-items:center}
+textarea{display:block;width:calc(100% - 30px);height:12em;margin:0 15px}

@@ -3,7 +3,7 @@ import { percentile as ratioRank } from '../site/rules.js'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inflateRawSync, crc32 } from 'node:zlib'
+import { inflateRawSync, inflateSync, crc32 } from 'node:zlib'
 import { setTimeout as pause } from 'node:timers/promises'
 
 const FAPI = 'https://fapi.binance.com/fapi'
@@ -148,7 +148,16 @@ async function archivedRange(symbol, interval, start, end) {
       t+=DAY
     }
   }
-  const rows = await mapLimit(stamps, 5, d => archive(symbol, d, interval).catch(()=>[]))
+  const rows = await mapLimit(stamps, 5, async d => {
+    try { return await archive(symbol, d, interval) } catch {
+      // 月初月包常晚于日包。只按需回补上个月的每日文件。
+      if (d.length!==7) return []
+      const date=new Date(d)
+      const nextMonth=Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,1)
+      const parts=await mapLimit(sequence(+date,nextMonth,DAY),2,t=>archive(symbol,dayText(t),interval).catch(()=>[]))
+      return parts.flat()
+    }
+  })
   return unique(rows.flat().filter(x=>x.t>=start && x.t<end))
 }
 
@@ -237,7 +246,7 @@ function streamPrice(symbol) {
   })
 }
 
-async function checkedPrice(symbol, previous, now) {
+async function checkedPrice(symbol, now) {
   const [bin,okx] = await Promise.all([
     streamPrice(symbol).catch(async () => {
       const row = await json(FAPI+'/v2/ticker/price?symbol='+symbol+'USDT')
@@ -245,13 +254,13 @@ async function checkedPrice(symbol, previous, now) {
         return {price:+row.price,time:+row.time,source:REST}
     }).catch(()=>null),
     ok('market/ticker?instId='+symbol+'-USDT-SWAP').then(([r])=> {
-      if (+r.last>0 && +r.ts>0) return {price:+r.last,time:+r.ts,source:'现在是 OKX 合约价'}
+      if (+r.last>0 && +r.ts>0) return {price:+r.last,time:+r.ts}
     }).catch(()=>null)
   ])
   const recent = row => row?.time > now-MIN && row.time<=Date.now()+MIN
   const spread = recent(bin)&&recent(okx) ? Math.abs(bin.price-okx.price)/bin.price : null
-  const tick = recent(bin)?bin:recent(okx)?okx:[bin,okx,previous].filter(x=>x?.price>0).sort((a,b)=>b.time-a.time)[0]
-  return {price:tick?.price??null,time:tick?.time??null,source:tick?.source??null,spread}
+  // 后台仅将 OKX 最新成交用于价差核对。发布的备选价只能取已换算的分钟收盘。
+  return {tick:recent(bin)?bin:null,spread}
 }
 
 async function peg(now) {
@@ -319,17 +328,19 @@ async function fillRest(symbol, bars, interval, start, end) {
 function makeOi(hours, metrics) {
   // 使用每小时结束时（下一小时 00 分）的固定快照。缺失时只扫价，不跨小时补差。
   const samples = new Map(metrics.filter(x=>x.oi>0 && x.t%H===0).map(x=>[x.t-H,x.oi]))
-  const rows = hours.slice(-721).map(({t,h,l,c})=>({t,h,l,c,oi:samples.get(t)??null}))
+  const rows = hours.map(({t,h,l,c})=>({t,h,l,c,oi:samples.get(t)??null}))
   const last = rows.findLast(x=>x.oi>0)
   const prev = last && samples.get(last.t-DAY)
   return {oi:rows,oiTime:last?last.t+H:null,oiChange:prev?last.oi/prev-1:null}
 }
 
+const factors=new WeakMap()
 async function history(symbol, now, from, prior) {
   const end = Math.floor(now/MIN)*MIN, hourEnd=limitHour(now), today=startDay(now)
   const start=Math.max(firstLive, Math.floor(from/MIN)*MIN)
-  const dayStart=Math.max(firstLive,today-365*DAY)
-  const hourStart=Math.max(firstLive,Math.min(startDay(start),today-32*DAY))
+  // 缺跑多日时，最早待回放的时刻也必须有足够的收盘和持仓预热。
+  const dayStart=Math.max(firstLive,startDay(start)-365*DAY)
+  const hourStart=Math.max(firstLive,startDay(start)-32*DAY)
   const [dailies, archiveHours, archiveMinutes, metrics] = await Promise.all([
     archivedRange(symbol,'1d',dayStart,today),
     archivedRange(symbol,'1h',hourStart,today),
@@ -344,14 +355,14 @@ async function history(symbol, now, from, prior) {
     fillRest(symbol,unique([...trusted('1m',start),...archiveMinutes]),'1m',start,end)
   ])
   const warnings=[]
-  let anchor=null
+  let anchor=null, factor=null
   if (hours.length < (hourEnd-hourStart)/H || minutes.length < (end-start)/MIN) {
     try {
       const have = new Set(hours.map(b=>b.t))
       const firstGap=sequence(hourStart,hourEnd,H).find(t=>!have.has(t))??hourEnd
       const overlap=Math.max(firstLive,Math.min(firstGap,hours.at(-1)?.t??hourEnd)-168*H)
       const okHours = await okxBars(symbol,'1h',overlap,hourEnd)
-      const factor=conversion(hours,okHours)
+      factor=conversion(hours,okHours)
       if (!factor) throw Error('缺共同小时')
       anchor=factor.anchor
       hours=unique([...convertBars(okHours,factor).filter(b=>b.t>=hourStart),...hours])
@@ -366,6 +377,7 @@ async function history(symbol, now, from, prior) {
   hours=unique([...aggregate(minutes,H,MIN),...hours])
   days=unique([...aggregate(hours,DAY),...days]).filter(b=>b.t>=dayStart)
   const bars={'1m':minutes,'15m':aggregate(minutes,15*MIN,MIN),'1h':hours,'4h':aggregate(hours,4*H),'1d':days}
+  if (factor) factors.set(bars,factor)
   const oi=makeOi(hours,metrics)
   if (minutes.length<(end-start)/MIN) warnings.push('分钟线有缺口')
   if (anchor) warnings.push('缺少的币安 K 线按 OKX 换算')
@@ -518,6 +530,34 @@ async function fedDates(now) {
   return events
 }
 
+// 联邦发布日历是带表格标签的 PDF。只接受可验证的年份、列次序与两组完整的月份。
+export function federalReleaseDates(bytes, year) {
+  const pdf=Buffer.from(bytes).toString('latin1')
+  if (!pdf.startsWith('%PDF-') || pdf.length>3_000_000) throw Error('联邦发布日历格式异常')
+  for (const block of pdf.matchAll(/stream\r?\n([\s\S]*?)\r?\n?endstream/g)) {
+    let parts
+    try { parts=inflateSync(Buffer.from(block[1],'latin1'),{maxOutputLength:200_000}).toString('latin1') }
+    catch { continue }
+    if (!parts.includes('/TD ')) continue
+    const cells=parts.split(/\/T[HD] /).map(cell=>
+      Array.from(cell.matchAll(/\(((?:\\.|[^()])*)\)/g),m=>m[1]).join('').replace(/\s/g,''))
+    if (!cells[0].includes('INDICATORSFOR'+year) || !cells.includes('BUREAUOFLABORSTATISTICS') ||
+      !cells.join('').includes('JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC')) continue
+    const events=[]
+    for (const [key,name] of [['EmploymentSituation','美国非农'],['ConsumerPriceIndex','美国 CPI']]) {
+      const index=cells.findIndex(x=>x.includes(key))
+      if (index<0) continue
+      for (let m=0;m<12;m++) {
+        const d=+cells[index+1+m]
+        if (Number.isInteger(d) && d>0 && new Date(Date.UTC(year,m,d)).getUTCMonth()===m)
+          events.push({time:eastern(year,m,d,8,30),name})
+      }
+    }
+    if (events.length===24) return events
+  }
+  throw Error('联邦发布日历未核实')
+}
+
 async function blsDates(now) {
   try {
     const ics=await (await request('https://www.bls.gov/schedule/news_release/bls.ics')).text()
@@ -530,11 +570,11 @@ async function blsDates(now) {
     if (events.some(x=>x.time>=now)) return {events,source:'BLS'}
   } catch {}
   const calendar = [...new Set([dayText(now).slice(0,7),dayText(now+7*DAY).slice(0,7)])]
-  const events=[]
+  const events=[], sources=new Set()
   for (const stamp of calendar) {
     const date=new Date(stamp), m=date.getUTCMonth(), year=date.getUTCFullYear()
     const path='https://www.newyorkfed.org/research/calendars/i-'+months[m]+String(year).slice(2)+'.html'
-    const html=await (await request(path)).text()
+    const html=await request(path).then(r=>r.text()).catch(()=>'')
     const items=[]
     for (const cell of html.split('</td>')) {
       const d=cell.match(/<div>\s*(\d\d)\b/)?.[1]
@@ -543,10 +583,17 @@ async function blsDates(now) {
         items.push({time:eastern(year,m,+d,+h,+min),name:title.startsWith('Employment')?'美国非农':'美国 CPI'})
       }
     }
-    if (!items.length) throw Error('纽约联储当月日程未齐')
-    events.push(...items)
+    if (new Set(items.map(x=>x.name)).size===2) {
+      events.push(...items)
+      sources.add('纽约联储')
+    } else {
+      const url='https://www.census.gov/economic-indicators/econcards/assets/pdf/censusreleaseglance_'+year+'.pdf'
+      const annual=federalReleaseDates(await (await request(url)).arrayBuffer(),year)
+      events.push(...annual.filter(e=>new Date(e.time).getUTCMonth()===m))
+      sources.add('美国人口普查局联邦发布日历')
+    }
   }
-  return {events,source:'纽约联储'}
+  return {events,source:[...sources].join('、')}
 }
 
 async function expiries(symbol) {
@@ -581,18 +628,67 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
     const extras={mvrv:multiple,cme:weekly,fear:await fearIndex,liquidations:forced,events:eventsFor(now,await fed,await bls,options)}
     return {symbol,...data,...rank,funding,extras}
   }))
-  // 较慢的归档等采集结束后才接当前价，降低价格陈旧风险。
-  const live=Date.now()
-  const [usdt, ticks]=await Promise.all([peg(live),Promise.all(symbols.map(s=>checkedPrice(s,previous?.[s],live)))])
-  const out={state:{}}
-  for (const [i,data] of results.entries()) {
-    const tick=ticks[i]
-    if (!usdt) data.warnings.push('USDT 美元价没取到')
-    if (usdt && Math.abs(usdt.price-1)>.01) data.warnings.push('USDT 偏离美元超过 1%')
-    if (tick.spread>.005) data.warnings.push('几家对不上')
-    if (tick.spread===null) data.warnings.push('合约价差没取到')
-    if (!tick.time || live-tick.time>=5*MIN) data.warnings.push('现价没取到')
-    out[data.symbol]={...data,...tick,usdt}
+  const markets={state:{}}
+  for (const m of results) {
+    const prior=previous?.[m.symbol]
+    markets[m.symbol]={...m,price:prior?.price??null,time:prior?.time??null,source:prior?.source??null}
   }
-  return out
+  return refreshMarkets(markets)
+}
+
+// 交易所时间可能已越过抓取历史时的最后一分钟。先补齐已收盘分钟再允许推进回放。
+async function closeGap(m, target) {
+  const current=m.bars['1m']
+  const start=current.at(-1)?.t+MIN
+  if (!(target>start)) return
+  const factor=factors.get(m.bars)
+  if (limitHour(start)===limitHour(target)) {
+    let tail=await fillRest(m.symbol,[],'1m',start,target)
+    if (factor && tail.length<(target-start)/MIN) {
+      const ok=await okxBars(m.symbol,'1m',start,target).catch(()=>[])
+      tail=unique([...convertBars(ok,factor),...tail])
+    }
+    if (tail.length===(target-start)/MIN) {
+      current.push(...tail)
+      m.bars['15m']=aggregate(current,15*MIN,MIN)
+      return
+    }
+  }
+  // 跨整点同时更新对应的收盘线、持仓和多空人数。可复用本轮已校验的归档。
+  const [fresh,rank]=await Promise.all([
+    history(m.symbol,target,current[0].t,m),
+    limitHour(start)!==limitHour(target)?ratioAt(m.symbol,target):null
+  ])
+  if (fresh.bars['1m'].length>=current.length) {
+    const {warnings,...rest}=fresh
+    Object.assign(m,rest)
+    m.warnings.push(...warnings)
+    if (rank?.ratioTime) Object.assign(m,rank)
+  }
+  if (!(m.bars['1m'].at(-1)?.t+MIN>=target)) m.warnings.push('分钟线有缺口')
+}
+
+const quoteWarnings=['USDT 美元价没取到','USDT 偏离美元超过 1%','几家对不上','合约价差没取到','现价没取到']
+export async function refreshMarkets(markets) {
+  const live=Date.now()
+  const dollar=peg(live)
+  await Promise.all(Object.keys(coins).map(async symbol=>{
+    const m=markets[symbol]
+    const {tick,spread}=await checkedPrice(symbol,live)
+    await closeGap(m,Math.floor((tick?.time??live)/MIN)*MIN)
+    const bar=m.bars['1m'].at(-1)
+    if (tick) Object.assign(m,tick)
+    else if (bar && bar.t+MIN>(m.time??0))
+      Object.assign(m,{time:bar.t+MIN,price:bar.c,source:bar.source+' 1 分钟收盘'})
+    m.spread=spread
+    m.usdt=await dollar
+    const warnings=new Set(m.warnings.filter(x=>!quoteWarnings.includes(x)))
+    if (!m.usdt) warnings.add(quoteWarnings[0])
+    if (m.usdt && Math.abs(m.usdt.price-1)>.01) warnings.add(quoteWarnings[1])
+    if (m.spread>.005) warnings.add(quoteWarnings[2])
+    if (m.spread===null) warnings.add(quoteWarnings[3])
+    if (!m.time || live-m.time>=5*MIN) warnings.add(quoteWarnings[4])
+    m.warnings=[...warnings]
+  }))
+  return markets
 }

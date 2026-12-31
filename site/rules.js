@@ -5,9 +5,47 @@ const positive = x => Number.isFinite(x) && x > 0
 const bounded = x => Math.min(1, Math.max(0, x))
 const amounts = () => ({ estimate: 0, whale: 0, loan: 0 })
 const total = a => a.estimate + a.whale + a.loan
-const distance = (p, from, side) => side * Math.log(p / from)
-const shifted = (p, d) => p * Math.exp(d)
+const distance = (p, from, side) => side * ln(p / from)
+const shifted = (p, d) => p * exp(d)
 const last = list => list?.[list.length - 1]
+
+// 不同浏览器的原生超越函数末位可能相差一个浮点间隔。先缩小自变量，
+// 再按相同次序做四则运算，端上与任务可逐位复算。以下展开的截断误差小于 1e-17。
+const LN2_HI = .6931471803691238, LN2_LO = 1.9082149292705877e-10
+function ln(x) {
+  if (!positive(x)) return x === 0 ? -Infinity : x === Infinity ? Infinity : NaN
+  let k = 0
+  while (x > Math.SQRT2) { x /= 2; k++ }
+  while (x < Math.SQRT1_2) { x *= 2; k-- }
+  // ln(x) = 2 atanh(z)，|z| ≤ 0.172。
+  const z = (x - 1) / (x + 1), square = z * z
+  let sum = 1 / 21
+  for (let n = 19; n > 0; n -= 2) sum = 1 / n + sum * square
+  return k * LN2_HI + (k * LN2_LO + 2 * z * sum)
+}
+function expm1(x) {
+  if (Math.abs(x) > .5) return exp(x) - 1
+  let sum = 1
+  for (let n = 16; n >= 2; n--) sum = 1 + x * sum / n
+  return x * sum
+}
+function exp(x) {
+  if (x < -746) return 0
+  if (x > 709.782712893384) return Infinity
+  const k = Math.min(1023, Math.max(-1074, Math.round(x / Math.LN2)))
+  const reduced = (x - k * LN2_HI) - k * LN2_LO
+  return (1 + expm1(reduced)) * 2 ** k
+}
+function tanh(x) {
+  const e = expm1(-2 * Math.abs(x))
+  return -Math.sign(x) * e / (2 + e)
+}
+function sinPi(x) {
+  const k = Math.round(x), r = Math.PI * (x - k)
+  let sum = 1
+  for (let n = 21; n >= 3; n -= 2) sum = 1 - r * r * sum / (n * (n - 1))
+  return (k % 2 ? -r : r) * sum
+}
 
 export function percentile(ratios = []) {
   const values = ratios.slice(-720)
@@ -28,7 +66,7 @@ function momentum(bars, partialPrice, interval) {
     const live = partial && i === 180
     const close = live ? partialPrice : bars[start + i].c
     if (!positive(close) || (!live && bars[start + i].t - bars[start + i - 1].t !== interval)) return null
-    const step = Math.log(close / prev)
+    const step = ln(close / prev)
     const delta = step - mean
     mean += delta / i
     variance += delta * (step - mean)
@@ -37,26 +75,26 @@ function momentum(bars, partialPrice, interval) {
   const sigma = Math.sqrt(variance / 180 * 6)
   // 等比序列的真实波动为零，浮点除法和对数仍可能残留几个末位的噪声。
   if (!positive(sigma) || sigma <= 8 * Number.EPSILON) return null
-  return { sigma, m: Math.log(prev / first) / (sigma * Math.sqrt(30)) }
+  return { sigma, m: ln(prev / first) / (sigma * Math.sqrt(30)) }
 }
 
 function signal(m, layer, rank, previous, reset) {
   const r = layer === '4h' && Number.isFinite(rank) && rank >= 0 && rank <= 1 ? rank : null
-  const raw = WEIGHT[layer] * Math.tanh(m / 1.5) - (r === null ? 0 : .15 * (2 * r - 1))
+  const raw = WEIGHT[layer] * tanh(m / 1.5) - (r === null ? 0 : .15 * (2 * r - 1))
   const proposed = Math.sign(raw) || previous?.direction || 1
   const held = !reset && previous && proposed !== previous.direction && Math.abs(raw) < .06
   const direction = held ? previous.direction : proposed
   const s = held ? 0 : direction * Math.max(.01, Math.abs(raw))
-  return { version: r === null ? 'B' : 'A', m, r, s, direction, probability: 1 / (1 + Math.exp(-Math.abs(s))) }
+  return { version: r === null ? 'B' : 'A', m, r, s, direction, probability: 1 / (1 + exp(-Math.abs(s))) }
 }
 
 // 将对数距离都除以 σ，漂移与波动也同样缩放，数值不受币价大小影响。
 function passage(a, b, signedS) {
   const theta = signedS / 2, v = .9, mu = theta * v ** 2 / 2, L = a + b
   const g = theta === 0 ? b / L : theta > 0
-    ? Math.expm1(-theta * b) / Math.expm1(-theta * L)
-    : Math.exp(theta * a) * Math.expm1(theta * b) / Math.expm1(theta * L)
-  const scale = Math.exp(mu * a / v ** 2) * Math.PI * v ** 2 / L ** 2
+    ? expm1(-theta * b) / expm1(-theta * L)
+    : exp(theta * a) * expm1(theta * b) / expm1(theta * L)
+  const scale = exp(mu * a / v ** 2) * Math.PI * v ** 2 / L ** 2
   const base = mu ** 2 / (2 * v ** 2)
   const frequency = Math.PI ** 2 * v ** 2 / (2 * L ** 2)
   const terms = [], rates = []
@@ -65,17 +103,17 @@ function passage(a, b, signedS) {
     if (frequency * t < .0001) {
       const root = v * Math.sqrt(t)
       if ((a - mu * t) / root > 39) return 0
-      return normalTail((a - mu * t) / root) + Math.exp(theta * a) * normalTail((a + mu * t) / root)
+      return normalTail((a - mu * t) / root) + exp(theta * a) * normalTail((a + mu * t) / root)
     }
     let sum = 0
     const limit = Math.floor(Math.sqrt(43 / (frequency * t)))
     for (let n = 1; n <= limit; n++) {
       if (rates[n] === undefined) {
         rates[n] = base + n * n * frequency
-        const wave = a <= b ? Math.sin(n * Math.PI * a / L) : (n % 2 ? 1 : -1) * Math.sin(n * Math.PI * b / L)
+        const wave = a <= b ? sinPi(n * a / L) : (n % 2 ? 1 : -1) * sinPi(n * b / L)
         terms[n] = scale * n * wave / rates[n]
       }
-      sum += terms[n] * Math.exp(-rates[n] * t)
+      sum += terms[n] * exp(-rates[n] * t)
     }
     return bounded(g - sum)
   }
@@ -103,7 +141,7 @@ function normalTail(x) {
     sum += term
     if (term <= 1e-16 * sum) break
   }
-  return Math.max(0, .5 - sum * Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI))
+  return Math.max(0, .5 - sum * exp(-x * x / 2) / Math.sqrt(2 * Math.PI))
 }
 
 function pathPoint(point, side, step, price) {
@@ -183,16 +221,16 @@ export function estimateLiquidations(hourly, oi = hourly) {
       }
     }
     for (const { price, quantity } of open) {
-      const key = side + '/' + Math.floor(Math.log(price) * 1000)
+      const key = side + '/' + Math.floor(ln(price) * 1000)
       const bucket = buckets.get(key) ?? { side, usd: 0, log: 0 }
       const usd = quantity * price
       bucket.usd += usd
-      bucket.log += usd * Math.log(price)
+      bucket.log += usd * ln(price)
       buckets.set(key, bucket)
     }
   }
   return [...buckets.values()].filter(x => positive(x.usd)).map(({ side, usd, log }) =>
-    ({ price: Math.exp(log / usd), usd, side, kind: 'estimate' })).sort((a, b) => a.price - b.price)
+    ({ price: exp(log / usd), usd, side, kind: 'estimate' })).sort((a, b) => a.price - b.price)
 }
 
 function average(bars) {
@@ -230,7 +268,7 @@ function references(daily) {
     for (const { h, l, c, v } of daily.slice(-90)) {
       if (![h, l, c, v].every(positive)) continue
       const p = (h + l + c) / 3
-      const key = Math.floor(Math.log(p) * 1000)
+      const key = Math.floor(ln(p) * 1000)
       const bin = bins.get(key) ?? { sum: 0, v: 0 }
       bin.v += v
       bin.sum += p * v
@@ -250,13 +288,13 @@ function chooseStep(anchor, side, sigma, tick, points, threshold, refs) {
     if (d < .6 - 1e-12 || d > 1.5 + 1e-12) continue
     const i = Math.min(3, Math.floor((d - .6 + 1e-12) / .225))
     cells[i][p.kind] += p.usd
-    logs[i] += p.usd * Math.log(p.price)
+    logs[i] += p.usd * ln(p.price)
   }
   const best = cells.reduce((index, cell, i) => total(cell) > total(cells[index]) ? i : index, 0)
   const largest = total(cells[best])
   let source, price, money = amounts(), chosen = null
   if (largest > 0 && largest >= threshold) {
-    price = Math.exp(logs[best] / largest)
+    price = exp(logs[best] / largest)
     money = cells[best]
     chosen = best
     source = '被迫成交'

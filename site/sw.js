@@ -1,0 +1,18 @@
+const cacheName='market-shell-1'
+const shell=['./','index.html','style.css','config.js','engine.js','rules.js','view.js','app.js','feed.js','details.js','market.svg','app.webmanifest','chart.js','vendor/lightweight-charts-5.4.0.mjs']
+self.addEventListener('install',event=>event.waitUntil(
+  caches.open(cacheName).then(c=>c.addAll(shell)).then(()=>self.skipWaiting())))
+self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()))
+self.addEventListener('fetch',event=>{
+  const url=new URL(event.request.url)
+  if(url.origin!==location.origin||!shell.some(path=>new URL(path,location.href).pathname===url.pathname))return
+  event.respondWith((async()=>{
+    const cache=await caches.open(cacheName)
+    try{
+      const r=await fetch(event.request,{cache:'no-cache'})
+      if(r.ok)await cache.put(event.request,r.clone())
+      if(r.ok)return r
+    }catch{}
+    return await cache.match(event.request,{ignoreSearch:true})||new Response('暂无离线副本',{status:503})
+  })())
+})
