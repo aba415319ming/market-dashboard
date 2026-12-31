@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#10151c">
+  <title>行情仪表盘</title>
+  <link rel="manifest" href="app.webmanifest">
+  <link rel="icon" href="market.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <nav id="coins" aria-label="永续合约"></nav>
+      <div id="quote"><strong>—</strong><small>正在连接币安永续</small></div>
+    </header>
+    <section id="forecast" aria-label="方向和价位"><div class="empty" role="status">正在读取行情…</div></section>
+    <section id="more" aria-label="详细数据"></section>
+  </main>
+</body>
+</html>
