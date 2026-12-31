@@ -11,12 +11,10 @@ import {table} from '../site/rules.js'
 import assert from 'node:assert/strict'
 
 const output=resolve(process.env.OUTPUT||'../market-out')
-const seed=process.env.SEED
 const fingerprint=createHash('sha256').update(await readFile('site/rules.js')).update(await readFile('site/config.js')).digest('hex')
 const base=process.env.BASE_URL
 async function existing(file){
-  if(seed)return JSON.parse(await readFile(resolve(seed,file),'utf8'))
-  if(!base)return {}
+  if(!base)throw Error('缺少发布地址，禁止重新初始化')
   for(let i=0;i<3;i++){
     try{
       const r=await fetch(new URL(file+'?t='+Date.now(),base),{signal:AbortSignal.timeout(20000),cache:'no-store'})
@@ -26,9 +24,15 @@ async function existing(file){
   }
 }
 const [previous,state]=await Promise.all([existing('latest.json'),existing('state.json')])
-if(previous.generated!==state.generated)throw Error('网页与状态不属于同一轮，稍后重试')
-if(process.env.CHAIN_SEED&&!state.chain)state.chain=JSON.parse(await readFile(process.env.CHAIN_SEED))
 const now=Date.now()
+assert.ok(previous.generated>0&&previous.generated===state.generated&&state.chain?.state?.index&&
+  Object.keys(coins).every(s=>previous.coins?.[s]?.book&&state.checkpoints?.[s]?.cursor),
+  '旧快照或进度缺失，禁止重新初始化')
+if(process.env.HOURLY==='true' && Math.floor(previous.generated/H)===Math.floor(now/H) &&
+  Object.values(previous.coins).every(m=>m.bars['1h']?.at(-1)?.t+H>=Math.floor(now/H)*H)){
+  console.log('本小时收盘已发布，跳过重复时钟。')
+  process.exit(0)
+}
 function getChain(input){
   const prices=Object.fromEntries(Object.keys(coins).map(s=>[s,input[s]?.price]))
   return collectChain({now,prices,previous:state.chain})

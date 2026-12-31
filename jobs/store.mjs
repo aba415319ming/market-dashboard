@@ -31,31 +31,33 @@ try{
   const log=parent('log')
   const existing=log?git(['ls-tree','--name-only',log]).split('\n').filter(x=>/^\d{4}-\d\d-\d\d\.jsonl$/.test(x)):[]
   const read=f=>git(['show',log+':'+f],null,true)
-  if(process.argv[2]==='seed'){
-    const row=existing.length?JSON.parse(read(existing[0]).split('\n')[0]):{}
-    if(row.type==='借贷名单')writeFileSync(root+'/seed.json',JSON.stringify({state:{index:row.index}}))
-  }else{
-    const data=parent('data')
-    const md=readFileSync(root+'/site/latest.md','utf8')
-    const lines=readFileSync(root+'/rows','utf8').trim().split('\n').filter(Boolean)
-    const files={}
-    for(const line of lines){
-      const row=JSON.parse(line)
-      assert.ok(Number.isSafeInteger(row.t))
-      const f=new Date(row.t).toISOString().slice(0,10)+'.jsonl'
-      if(!(f in files))files[f]=existing.includes(f)?read(f):''
-      assert.ok(!files[f]||files[f].endsWith('\n'))
-      files[f]+=line+'\n'
-    }
-    for(const [f,text] of Object.entries(files)){
-      if(existing.includes(f))assert.ok(text.startsWith(read(f)))
-    }
-    const a=lines.length?commit('log',files,log):log,b=commit('data',{'latest.md':md})
-    git(['push','--atomic','--force-with-lease=refs/heads/data:'+data,'origin',a+':refs/heads/log',b+':refs/heads/data'])
-    const folder=root+'/log'
-    mkdirSync(folder,{recursive:true})
-    for(const f of new Set([...existing.slice(0,1),...existing.slice(-3),...Object.keys(files)]))
-      writeFileSync(join(folder,f),files[f]??read(f))
-    console.log('已追加 '+lines.length+' 行，旧前缀逐字一致。log '+a+'，data 单次提交 '+b)
+  assert.ok(log && existing.length,'历史日志不可用，禁止重新初始化')
+  const data=parent('data')
+  const md=readFileSync(root+'/site/latest.md','utf8')
+  const lines=readFileSync(root+'/rows','utf8').trim().split('\n').filter(Boolean)
+  const files={},seen=new Map()
+  const key=r=>JSON.stringify([r.symbol,r.layer,r.t,r.event??r.missing??r.reason,r.status])
+  let added=0
+  for(const line of lines){
+    const row=JSON.parse(line)
+    assert.ok(Number.isSafeInteger(row.t))
+    const f=new Date(row.t).toISOString().slice(0,10)+'.jsonl'
+    if(!(f in files))files[f]=existing.includes(f)?read(f):''
+    assert.ok(!files[f]||files[f].endsWith('\n'))
+    if(!seen.has(f))seen.set(f,new Set(files[f].split('\n').filter(Boolean).map(s=>key(JSON.parse(s)))))
+    if(seen.get(f).has(key(row)))continue
+    seen.get(f).add(key(row))
+    files[f]+=line+'\n'
+    added++
   }
+  for(const [f,text] of Object.entries(files)){
+    if(existing.includes(f))assert.ok(text.startsWith(read(f)))
+  }
+  const a=added?commit('log',files,log):log,b=commit('data',{'latest.md':md})
+  git(['push','--atomic','--force-with-lease=refs/heads/data:'+data,'origin',a+':refs/heads/log',b+':refs/heads/data'])
+  const folder=root+'/log'
+  mkdirSync(folder,{recursive:true})
+  for(const f of new Set([...existing.slice(0,1),...existing.slice(-3),...Object.keys(files)]))
+    writeFileSync(join(folder,f),files[f]??read(f))
+  console.log('已追加 '+added+' 行，旧前缀逐字一致。log '+a+'，data 单次提交 '+b)
 }finally{rmSync(dir,{recursive:true,force:true})}
