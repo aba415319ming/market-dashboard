@@ -1,5 +1,7 @@
 name: 检查
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:
@@ -16,3 +18,37 @@ jobs:
       - run: node tests/audit.mjs
       - run: node --test tests/*.test.mjs
       - run: ALLOW_OFFLINE=1 node tests/mobile.mjs
+  merge:
+    needs: verify
+    if: github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: 只合并已检查的同仓提交，随后显式触发发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # This job never checks out or runs code from the PR.
+          gh pr merge --auto --squash "$PR" --match-head-commit "$HEAD_SHA" --repo "$GITHUB_REPOSITORY"
+          for attempt in {1..20}; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+            test "$(jq -r .head.sha <<< "$info")" = "$HEAD_SHA" || exit 0
+            if jq -e '.merged' <<< "$info" >/dev/null; then
+              gh workflow run publish.yml --ref main --repo "$GITHUB_REPOSITORY"
+              branch=$(jq -r .head.ref <<< "$info")
+              case "$branch" in main|log|data|'') exit 0;; esac
+              ref="repos/$GITHUB_REPOSITORY/git/refs/heads/$branch"
+              if [ "$(gh api "$ref" --jq .object.sha 2>/dev/null || true)" = "$HEAD_SHA" ]; then
+                gh api -X DELETE "$ref"
+              fi
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
