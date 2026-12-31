@@ -82,8 +82,6 @@ a{color:var(--accent);text-underline-offset:3px}
 #copy{border:1px solid var(--line);border-radius:8px;text-align:center;color:var(--accent);width:calc(100% - 30px);margin:15px;font-weight:600}
 input{width:100%;background:var(--paper);border:1px solid var(--soft);border-radius:5px;padding:5px 9px;font-size:16px}
 #chart{height:385px;position:relative;overflow:hidden}
-#bands{position:absolute;inset:0;z-index:3;pointer-events:none}
-#bands i{position:absolute;height:4px;border:1px solid currentColor}
 @media(max-width:374px){
  .grid{padding:0 9px;grid-template-columns:19% 25% 19% 14% 23%}
  .level,.level .price,.level .price small{font-size:13px}

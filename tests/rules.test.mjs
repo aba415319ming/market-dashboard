@@ -77,7 +77,8 @@ test('固定输入可重算，三层用 180 个收益率的总体标准差，ETH
 test('零波动、缺根、ETH 缺 BTC 停用，不混入过期日线', () => {
   const gap = makeBars()
   gap[30].t += H
-  for (const opt of [{ bars: makeBars('4h', 0, 0, 0) }, { bars: inputs.bars.slice(1) }, { bars: gap }, { symbol: 'ETH' }]) {
+  for (const opt of [{ bars: makeBars('4h', 0, 0, 0) }, { bars: makeBars('4h', .001, 0, 0) },
+    { bars: inputs.bars.slice(1) }, { bars: gap }, { symbol: 'ETH' }]) {
     const d = calculate({ ...inputs, ...opt })
     assert.equal(d.ok, false)
     assert.equal(d.reason, '数据不够，不下结论')
@@ -188,6 +189,7 @@ test('持仓增量、两边独立扫仓、减少量扣除已扫、缺失持仓�
   near(swept.at(-1).usd, p.at(-1).usd * 180 / 190)
   const missing = estimateLiquidations([...rows, bar(2, 0, 101), bar(3, 300)])
   assert.deepEqual(missing, sweep(p, 101, 100))
+  assert.deepEqual(estimateLiquidations([...rows, bar(721, 0)]), [])
   near(estimateLiquidations([...rows, bar(2, 195, 101)]).at(-1).usd, p.at(-1).usd)
 })
 

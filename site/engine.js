@@ -28,10 +28,10 @@ export function update(state,btc,layer,{high,low,confirm,web=false}={}) {
   const a=layer==='4h' && hasRank(state,time)?calculate({...args,version:'A',rank:state.r,previous:old.a}):null
   const next={a,b,score:old.score}
   const d=selected(next)
-  if(!d?.ok)return d
+  if(!d?.ok){state.book[layer]=next;return d}
   next.web=web&&(d.event!=='tick'||old.web)
   const before=selected(old)
-  next.changed=d.event==='tick'?old.changed:d.rows.map((r,i)=>!!before&&!!r.side&&r.price!==before.rows[i].price)
+  next.changed=d.event==='tick'?old.changed:d.rows.map((r,i)=>!!before?.ok&&!!r.side&&r.price!==before.rows[i].price)
   state.book[layer]=next
   return d
 }
@@ -39,7 +39,7 @@ export function advance(state,btc,opts={}) {
   if(!state?.price)return
   const {high=state.price,low=state.price}=opts
   if(state.spread>.005||Math.abs((state.usdt?.price??1)-1)>.01)return
-  state.points=sweep((state.points??[]).filter(p=>p.kind==='estimate'||state.time-(p.kind==='whale'?state.whales:state.loans)?.at<5*H),high,low)
+  state.points=sweep((state.points??[]).filter(p=>p.kind==='estimate'||state.time-(p.kind==='whale'?state.whales:state.loans)?.at<4*H),high,low)
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0

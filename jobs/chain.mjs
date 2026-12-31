@@ -1,0 +1,204 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { mapLimit, unzip } from './markets.mjs'
+import { read } from './chain-index.mjs'
+import { ethTotal, lending } from './chain-evm.mjs'
+
+const HOUR = 3600000, DAY = 24*HOUR
+const coins = ['BTC','ETH']
+const inPeriod = (a,b,unit) => Math.floor(a/unit)===Math.floor(b/unit)
+const sum = (rows,key) => rows.reduce((n,r)=>n+(r[key]??0),0)
+const totals = points => ({
+  up:Math.round(sum(points.filter(p=>p.side===1),'usd')),
+  down:Math.round(sum(points.filter(p=>p.side===-1),'usd'))
+})
+
+// The only dollar amounts leaving this module are unlinked dollar totals by
+// market, direction, source and 0.1% logarithmic price band.
+export function bands(points) {
+  const out = new Map()
+  for (const {price,side,kind,usd} of points) {
+    if (!(price>0 && usd>0 && Number.isFinite(usd+price))) continue
+    const bucket = Math.floor(Math.log(price)*1000)
+    const key = [kind,side,bucket].join('/')
+    let group = out.get(key)
+    if (!group) {
+      group = {kind,side,logTotal:0,usd:0}
+      out.set(key,group)
+    }
+    group.usd += usd
+    group.logTotal += Math.log(price)*usd
+  }
+  return [...out.values()].map(({kind,side,logTotal,usd})=>({
+    kind,side,price:Math.exp(logTotal/usd),usd:Math.round(usd)
+  })).filter(p=>p.usd>0).sort((a,b)=>a.price-b.price)
+}
+
+async function leaders(previous, now) {
+  if (inPeriod(previous?.at,now,DAY)) return previous
+  // Fetch negotiates gzip/br. Some CDN responses are uncompressed.
+  const response = await read('https://stats-data.hyperliquid.xyz/Mainnet/leaderboard',null,60000)
+  const rows = (await response.json()).leaderboardRows
+  const addresses = rows.filter(row=>/^0x[0-9a-f]{40}$/i.test(row.ethAddress) && Number(row.accountValue)>0)
+    .sort((a,b)=>Number(b.accountValue)-Number(a.accountValue)).slice(0,500).map(row=>row.ethAddress.toLowerCase())
+  if (addresses.length!==500) throw Error('排行榜不足 500')
+  const all = [...new Set([...(previous?.all??[]),...addresses])]
+  return {addresses,all,at:now,published:Date.parse(response.headers.get('last-modified'))||now}
+}
+
+export function whaleRisk(position, prices) {
+  const coin = position.coin
+  const price = Number(position.liquidationPx), qty = Number(position.szi)
+  const entry = Number(position.entryPx), leverage = Number(position.leverage?.value)
+  const spot = prices[coin]
+  const side = qty>0 ? -1 : 1
+  if (!coins.includes(coin) || !(entry>0 && leverage>0 && spot>0 && price>0 && Math.abs(qty)>0)) return
+  if (side*(price-spot)<=0 || Math.abs(price/spot-1)>0.3000000001) return
+  return {coin,kind:'whale',side,price,usd:Math.abs(qty)*price}
+}
+
+async function whaleSnapshot(list,prices) {
+  const started = Date.now()
+  const results = await mapLimit(list.addresses,6,async (user,i)=>{
+    // 250 reads per minute over two minutes. Each state query costs two points.
+    await delay(Math.max(0,started + 240*i - Date.now()))
+    try {
+      const response = await read('https://api.hyperliquid.xyz/info',{type:'clearinghouseState',user},5000)
+      const {time,assetPositions} = await response.json()
+      if (!(Math.abs(Date.now()-time)<5*60000 && Array.isArray(assetPositions))) return
+      return {at:time, points:assetPositions.map(row=>whaleRisk(row.position,prices)).filter(Boolean)}
+    } catch { return }
+  })
+  const valid = results.filter(Boolean)
+  if (!valid.length) return
+  return {
+    at:Math.min(...valid.map(x=>x.at)),total:list.addresses.length,checked:valid.length,
+    listAt:list.published,source:'Hyperliquid 风险估计',points:valid.flatMap(x=>x.points)
+  }
+}
+
+// Derive the address set only from the exchange's own public proof of reserves.
+// No CSV, individual balance or exchange account is saved.
+export function addressesByReserve(csv) {
+  const candidates = {BTC:[],ETH:[]}
+  for (const line of csv.split(/\r?\n/)) {
+    const [coin,type,network,,address,amount] = line.split(',')
+    if (!coins.includes(coin) || type!=='Non Staking' || network!==coin || !(Number(amount)>0)) continue
+    if (coin==='BTC' ? !/^(bc1|[13])[a-zA-Z0-9]{24,85}$/.test(address) : !/^0x[0-9a-f]{40}$/i.test(address)) continue
+    candidates[coin].push({address,value:Number(amount)})
+  }
+  return Object.fromEntries(coins.map(coin=>[coin,[...new Set(candidates[coin].sort((a,b)=>b.value-a.value).map(r=>r.address))].slice(0,20)]))
+}
+
+async function exchangeList(previous, now) {
+  if (inPeriod(previous?.at,now,DAY)) return previous
+  const page = await (await read('https://www.okx.com/proof-of-reserves/download')).text()
+  const links = new Set(page.match(/https:\/\/static\.okx\.com\/cdn\/okx\/por\/chain\/por_csv_\d{10}_V\d+\.zip/g))
+  for (const url of Array.from(links).sort().reverse()) {
+    const stamp = url.match(/_(\d{8})/)[1]
+    if (stamp<'20260301') continue
+    if (previous?.stamp===stamp) return {...previous,at:now}
+    try {
+      const csv = unzip(await (await read(url,null,45000)).arrayBuffer(),160000000)
+      const addresses = addressesByReserve(csv)
+      if (coins.every(c=>addresses[c].length===20)) return {at:now,stamp,...addresses}
+    } catch { /* the newest report can point to a missing ZIP */ }
+  }
+  return previous
+}
+
+async function btcTotal(addresses) {
+  const satoshis = await mapLimit(addresses,3,async address=>{
+    for (const site of ['blockstream.info','mempool.space']) {
+      try {
+        const data = await (await read('https://'+site+'/api/address/'+address,null,6500)).json()
+        const n = data.chain_stats.funded_txo_sum-data.chain_stats.spent_txo_sum
+        if (data.address===address && Number.isSafeInteger(n) && n>=0) return n
+      } catch { /* next Esplora */ }
+    }
+    return null
+  })
+  if (satoshis.some(x=>x==null)) throw Error('地址余额不完整')
+  return satoshis.reduce((a,b)=>a+b,0)/1e8
+}
+
+export function dailyFlow(history,at,balance) {
+  const past = history.find(h=>inPeriod(h.at,at-DAY,HOUR))
+  return past ? balance-past.balance : null
+}
+
+async function flows(previous,now) {
+  const exchange = await exchangeList(previous?.exchange,now).catch(()=>previous?.exchange)
+  const out = {exchange,history:{}}
+  for (const coin of coins) {
+    if (!exchange?.[coin]?.length) continue
+    // A change of constituents must not appear as a deposit or withdrawal.
+    const same = previous?.exchange?.[coin]?.join()===exchange[coin].join()
+    const history = out.history[coin] = same ? (previous.history?.[coin]??[]).filter(h=>h.at>now-26*HOUR) : []
+    try {
+      const balance = await (coin==='BTC'?btcTotal:ethTotal)(exchange[coin])
+      const net24h = dailyFlow(history,now,balance)
+      out[coin] = {at:now,source:'OKX 只算公开地址',report:exchange.stamp,count:exchange[coin].length,balance,net24h}
+      out.history[coin] = [...history.filter(h=>!inPeriod(h.at,now,HOUR)),{at:now,balance}]
+    } catch { out[coin] = null }
+  }
+  return out
+}
+
+function loanSummary(loan,coin) {
+  if (!loan?.reports.some(r=>!r.error)) return
+  const pools = loan.reports.map(({points,...rest})=>({
+    ...rest,...(!rest.error && totals(points.filter(p=>p.coin===coin)))
+  }))
+  const points = loan.reports.flatMap(p=>p.points).filter(p=>p.coin===coin)
+  const coverage = '只含 '+new Date(loan.index.since+9*HOUR).toISOString().slice(0,16).replace('T',' ')+'（日本）以后借的'
+  return {
+    at:loan.at,block:loan.block,source:'Aave v3、Spark',coverage,pools,
+    count:sum(pools,'count'),checked:sum(pools,'checked'),total:sum(pools,'total'),
+    activeUSD:sum(pools,'activeUSD'),loopUSD:sum(pools,'loopUSD'),...totals(points),points
+  }
+}
+
+function publicPart(report) {
+  if (!report) return null
+  const {points,...summary} = report
+  return summary
+}
+
+export async function collectChain({now,prices,previous}) {
+  const state = previous?.state ?? {}
+  const due = key=>!coins.every(c=>inPeriod(previous?.[c]?.[key]?.at,now,4*HOUR))
+  const freshWhales = due('whales'), freshLoans = due('loans')
+  const directory = leaders(state.leaders,now).catch(()=>null)
+  const [list,flow,loan,whale] = await Promise.all([
+    directory, flows(state,now),
+    freshLoans ? lending(state.index,prices).catch(()=>null) : null,
+    directory.then(list => freshWhales && list ? whaleSnapshot(list,prices) : null)
+  ])
+  const result = {state:{
+    index:loan?.index??state.index,leaders:list??state.leaders,
+    exchange:flow.exchange,history:flow.history
+  }}
+  for (const coin of coins) {
+    const cached = previous?.[coin]
+    const points = []
+    let whales = null, loans = null
+    if (whale) {
+      const rows = whale.points.filter(p=>p.coin===coin)
+      whales = {...publicPart(whale),count:rows.length,...totals(rows)}
+      points.push(...bands(rows))
+    } else if (!freshWhales) {
+      whales = cached.whales
+      points.push(...cached.points.filter(p=>p.kind==='whale'))
+    }
+    if (freshLoans) {
+      const summary = loanSummary(loan,coin)
+      loans = publicPart(summary)
+      points.push(...bands(summary?.points??[]))
+    } else {
+      loans = cached.loans
+      points.push(...cached.points.filter(p=>p.kind==='loan'))
+    }
+    result[coin] = {points,whales,loans,flows:flow[coin]??null}
+  }
+  return result
+}
