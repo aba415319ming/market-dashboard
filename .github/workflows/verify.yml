@@ -35,6 +35,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # This job never checks out or runs code from the PR.
+          # 仓库所有者已设置自动合并时，GitHub 会直接触发 main 的 push 发布。
+          info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          if jq -e '.merged or (.auto_merge != null)' <<< "$info" >/dev/null; then exit 0; fi
           gh pr merge --auto --squash "$PR" --match-head-commit "$HEAD_SHA" --repo "$GITHUB_REPOSITORY"
           for attempt in {1..20}; do
             info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")

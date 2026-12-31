@@ -3,7 +3,10 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '7,27,47 * * * *'
+    - cron: '7 * * * *'
+      timezone: 'Asia/Tokyo'
+    - cron: '27,47 * * * *'
+      timezone: 'Asia/Tokyo'
   workflow_dispatch:
     inputs:
       hourly:
