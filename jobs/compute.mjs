@@ -12,7 +12,7 @@ function checkpoint(m){
 function delta(m,d,hash){
   return {t:d.time,symbol:d.symbol,layer:d.layer,bar:d.lastBar.t,price:d.price,event:'tick',source:m.source,
     oiTime:m.oiTime??null,status:'暂',rules:hash.slice(0,12),
-    table:d.rows.map(r=>[r.change,r.probability,r.units].map(x=>x==null?null:+x.toFixed(6)))}
+    phase:d.phase,movement:d.movement,table:d.rows.map(r=>[r.change,r.probability,r.units,r.neutral,r.step===4?r.price:null,r.near,r.end].map(x=>x==null?null:+x.toFixed(6)))}
 }
 
 export function compute({markets,chain,previous={},state={},generated,fingerprint,size,revision}){
@@ -47,7 +47,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     let base=corrected?fixed:state.interrupted?.[symbol]??old
     if(reset&&old){
       base={...old,cursor:Math.ceil(old.time/M)*M,book:{},points:old.points.slice()}
-      advance(base,previous.coins.BTC)
+      advance(base,previous.coins.BTC,{minutes:bars['1m']})
     }
     let gap=false,cursor=end
     if(base?.time){
@@ -83,7 +83,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
       }
     }
     for(const k of keys)if(m.book[k]&&fixed?.book?.[k])m.book[k].score=fixed.book[k].score
-    if(m.price&&!m.stale&&!gap&&generated-m.time<5*M)advance(m,snapshot.coins.BTC)
+    if(m.price&&!m.stale&&!gap&&generated-m.time<5*M)advance(m,snapshot.coins.BTC,{minutes:bars['1m']})
     for(const key of keys){
       const r=m.book[key],d=selected(r)
       if(!d?.ok||status(m,key,generated).reason){

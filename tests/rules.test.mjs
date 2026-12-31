@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { calculate, estimateLiquidations, filterSpike, percentile, regime, score, settle, sweep, table } from '../site/rules.js'
+import { calculate, estimateLiquidations, filterSpike, percentile, regime, score, settle, sweep, table, nextPhase, phaseLevels } from '../site/rules.js'
 import { ALGORITHM_VERSION, H, M, span } from '../site/config.js'
 
 const near = (actual, target, err = 1e-10) =>
@@ -16,29 +16,31 @@ const inputs = { symbol: 'BTC', layer: '4h', time, price: 50000, bars: makeBars(
 const initial = calculate(inputs)
 const update = (previous, price, options = {}) => calculate({ ...inputs, previous, price, time: previous.time + M, ...options })
 
-test('版本二按四节公式验算，阶段时间取中位数，作废价取整美元', () => {
-  assert.equal(ALGORITHM_VERSION, 2)
+test('版本三阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
+  assert.equal(ALGORITHM_VERSION, 3)
   const model = table({ price: 50000, sigma: .03, s: .2, up: [51500, 53500, 55500], down: [48800, 47000, 45200] })
   const { rows, z, routes, invalid } = model
-  const probabilities = [.189377764701899, .222441851970702, .294651318393661, .473379004774777, 1,
-    .526620995225223, .290593242440683, .189435062723367, .148117116346489]
-  const units = [8.637772981525, 6.000202010116, 2.940288243710, .820512725857, 0,
-    .677829850490, 2.768821203583, 6.044944312114, 8.705148170358]
+  const probabilities = [1, .222441851970702, .294651318393661, .473379004774777, 1,
+    .526620995225223, .290593242440683, .189435062723367, 0]
+  const units = [null, 6.000202010116, 2.940288243710, .820512725857, 0,
+    .677829850490, 2.768821203583, 6.044944312114, null]
   near(z, 1)
   assert.equal(invalid, 47088)
-  near(rows[0].price, 56950.53139491049)
-  near(rows[0].end, 62877.16245509074)
-  near(rows[8].price, 44048.75492038318)
-  near(rows[8].end, 39896.83856665347)
+  near(rows[0].price, 50000 * Math.exp(.06*Math.log(2)))
+  near(rows[0].near, 50000 * Math.exp(.06*Math.log(1/.75)))
+  near(rows[0].end, 50000 * Math.exp(.06*Math.log(4)))
+  near(rows[8].price, 50000 * Math.exp(-1.693*.06))
+  near(rows[8].near, 50000 * Math.exp(-1.288*.06))
+  near(rows[8].end, 50000 * Math.exp(-2.386*.06))
   assert.ok(rows.every(row => !('toUnits' in row)))
   for (let i = 0; i < rows.length; i++) {
     near(rows[i].probability, probabilities[i])
-    near(rows[i].units, units[i])
+    if (units[i]!=null) near(rows[i].units, units[i])
   }
   routes.forEach((v, i) => near(v, [.294651318393661, .178727686381116, .236027752784540, .290593242440683][i]))
   assert.deepEqual(routes.map(p => Math.round(p * 100)), [29, 18, 24, 29])
-  assert.deepEqual(rows.map(r => Math.round(r.probability * 100)), [19, 22, 29, 47, 100, 53, 29, 19, 15])
-  assert.deepEqual(rows.map(r => +r.units.toFixed(1)), [8.6, 6, 2.9, .8, 0, .7, 2.8, 6, 8.7])
+  assert.deepEqual(rows.map(r => Math.round(r.probability * 100)), [100,22,29,47,100,53,29,19,0])
+  assert.deepEqual(rows.map(r=>r.neutral),table({ price:50000,sigma:.03,s:0,up:[51500,53500,55500],down:[48800,47000,45200] }).rows.map(r=>r.probability))
 })
 
 test('近格、远格同一分母，零偏向、临碰到、长时间未到都数值稳定', () => {
@@ -48,8 +50,11 @@ test('近格、远格同一分母，零偏向、临碰到、长时间未到都�
     near(rows[3].probability + rows[5].probability, 1)
     near(routes.reduce((sum, x) => sum + x), 1)
     near(z + miss, 1)
-    if (s === 0) near(rows[3].probability, .5, 1e-6)
-    for (const i of [0, 1, 2, 6, 7, 8]) assert.ok(rows[i].probability <= rows[i < 4 ? i + 1 : i - 1].probability)
+    if (s === 0) {
+      near(rows[3].probability, .5, 1e-6)
+      for (const row of rows) assert.equal(row.probability, row.neutral)
+    }
+    for (const i of [1, 2, 6, 7]) assert.ok(rows[i].probability <= rows[i < 4 ? i + 1 : i - 1].probability)
     assert.ok(rows.every(r => Number.isFinite(r.units) && r.units >= 0 && r.units <= 30))
     if (dist === 4) assert.ok(miss > 0)
   }
@@ -348,4 +353,82 @@ test('本分钟内收回只剔除触发尖峰，原始分钟仍参与判分。�
   assert.equal(regime(trend.reverse()).label, '熊')
   assert.equal(regime(trend.slice(1)).label, '数据不够')
   assert.equal(regime(trend.map(() => ({ c: 5 }))).label, '正在换')
+})
+
+test('跌段和涨段对称。回落后各分位止于极值，恰到掉头价就换段并重锁波动', () => {
+  let phase = nextPhase(null, 100, time, .03)
+  for (const side of [1, -1]) {
+    const extreme = phase.origin * Math.exp(side * .1)
+    phase = nextPhase(phase, extreme, time + M, .1)
+    const { d, turn } = phase
+    assert.equal(phase.side, side)
+    assert.equal(phase.extreme, extreme)
+    const price = extreme * Math.exp(-side * .4 * d)
+    const partial = nextPhase(phase, price, time + 2*M, .12)
+    assert.deepEqual(phase, partial)
+    const { chance, near:inner, median, far } = phaseLevels(partial, price)
+    near(chance, .6)
+    assert.equal(inner, extreme)
+    near(median, extreme * Math.exp(side * d * Math.log(.6/.5)))
+    near(far, extreme * Math.exp(side * d * Math.log(.6/.25)))
+    const model=table({...initial,phase,price})
+    const [same,opposite]=side>0?[0,8]:[8,0]
+    near(model.rows[same].probability, .6)
+    near(model.rows[opposite].probability, .4)
+    near(model.rows[opposite].price, extreme * Math.exp(-side * d * 1.693))
+    near(model.rows[opposite].near, extreme * Math.exp(-side * d * 1.288))
+    near(model.rows[opposite].end, extreme * Math.exp(-side * d * 2.386))
+    const retraced=phaseLevels(phase,extreme * Math.exp(-side * .8 * d))
+    assert.equal(retraced.median,extreme)
+    assert.equal(retraced.far,extreme)
+    phase=nextPhase(phase,turn,time + 3*M,.035)
+    assert.equal(phase.side,-side)
+    assert.equal(phase.start,time + 3*M)
+    assert.equal(phase.origin,turn)
+    assert.equal(phase.d,.07)
+  }
+})
+
+test('已保存的本段起点和极值能续算，判续创新高与掉头不拿第一步代替', () => {
+  const phase=nextPhase(null,initial.price,time,.02)
+  const d={...initial,phase,...table({...initial,phase})}
+  const high=update(d,50500)
+  const restored=JSON.parse(JSON.stringify(high))
+  assert.deepEqual(update(restored,50200),update(high,50200))
+  assert.equal(high.phase.start,time)
+  assert.equal(high.phase.extreme,50500)
+  const first=score(null,d,{t:time,h:d.price,l:d.price})
+  const stayed=score(first,high,{t:time+M,h:d.price,l:d.price-10})
+  assert.equal(stayed.rows[0].count,0)
+  const result=score(stayed,high,{t:time+2*M,h:d.price+1,l:d.price})
+  assert.equal(result.rows[0].hits,1)
+  assert.equal(result.rows[8].hits,0)
+  assert.equal(result.rows[8].count,1)
+})
+
+test('未突破且在两倍波动内的六档不换。换价时记原价与时间，下一次收盘清除', () => {
+  const p=initial.down[0].price*Math.exp(1.72*initial.sigma)
+  const close=update(initial,p,{bars:makeBars('4h',.001,1)})
+  for (const i of [1,2,3,5,6,7]) {
+    assert.equal(close.rows[i].price,initial.rows[i].price)
+    assert.equal(close.rows[i].switched,undefined)
+  }
+  const crossed=initial.up[0].price*Math.exp(.51*initial.sigma)
+  const next=update(initial,crossed)
+  assert.deepEqual(next.rows[3].switched,{time:next.time,from:initial.up[0].price,to:initial.up[1].price})
+  const same=update(next,crossed)
+  assert.deepEqual(same.rows[3].switched,next.rows[3].switched)
+  const after=update(same,crossed,{bars:makeBars('4h',.001,1)})
+  assert.equal(after.rows[3].switched,undefined)
+})
+
+test('升级在本层收盘以后。小时和分钟极值都接上，重叠段和未收盘线不重复消费',()=>{
+  const bar=(t,h)=>({t,o:50000,c:50000,l:50000,h})
+  const args={...inputs,time:time+H+M,hourly:[bar(time-H,60000),bar(time,50500),bar(time+H,60000)]}
+  assert.equal(calculate(args).phase.extreme,50500)
+  const d=calculate({...args,minutes:[bar(time+M,60000),bar(time+H,51000),bar(time+H+M,60000)]})
+  assert.equal(d.phase.extreme,51000)
+  assert.equal(d.phase.start,time)
+  const r=calculate({...args,previous:JSON.parse(JSON.stringify(d)),time:time+H+2*M})
+  assert.deepEqual(r.phase,d.phase)
 })

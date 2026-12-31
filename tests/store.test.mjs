@@ -54,7 +54,7 @@ test('单独迁移提交复用旧 blob，再分 UTC 年份追加。重跑按五�
   const original=Buffer.from(JSON.stringify(old)+'\r\n')
   const db=sandbox(t,{[day]:original})
   const before=db.remote('rev-parse','log:'+day)
-  const make=(n,hit)=>({...old,t:midnight+n*H,status:'已确认',algorithmVersion:2,result:{t:n*H,end:n*H+1,hit}})
+  const make=(n,hit)=>({...old,t:midnight+n*H,status:'已确认',algorithmVersion:3,result:{t:n*H,end:n*H+1,hit}})
   const first=make(1,1)
   const rows=[{...old,status:'已确认'}, {...old,status:'暂'}, first, {...first,price:999},
     make(2,null),make(3,0),make(4,1),{...first,layer:'1h'},{...first,symbol:'ETH'},{...first,event:'tick',result:null}]
@@ -78,7 +78,7 @@ test('单独迁移提交复用旧 blob，再分 UTC 年份追加。重跑按五�
 test('说明中的胜率示例可直接执行，跳过旧版、暂记与同分钟两边都到的记录',t=>{
   const first={symbol:'BTC',layer:'4h',t:midnight-H,event:'tick',result:{t:1,end:2,hit:1}}
   const db=sandbox(t,{[day]:line(first)})
-  const rows=[1,null,0,1].map((hit,n)=>({...first,status:'已确认',algorithmVersion:2,t:midnight+n*H,result:{t:n,end:n+1,hit}}))
+  const rows=[1,null,0,1].map((hit,n)=>({...first,status:'已确认',algorithmVersion:3,t:midnight+n*H,result:{t:n,end:n+1,hit}}))
   db.publish([...rows,{...rows[0],status:'暂',result:{t:5,end:6,hit:0}}])
   writeFileSync(join(db.output,'README.md'),db.read('README.md'))
   assert.equal(db.example().match(/66\.67%/g)?.length,2)

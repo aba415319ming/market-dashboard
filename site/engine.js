@@ -19,13 +19,13 @@ const hasRank=(market,now)=>Number.isFinite(market?.r)&&now-market.ratioTime<8*H
 export function selected(record) {
   return record?.a?.version==='A' && record?.score?.version!=='B'?record.a:record?.b
 }
-export function update(state,btc,layer,{high,low,confirm,web=false}={}) {
+export function update(state,btc,layer,{high,low,confirm,minutes,web=false}={}) {
   const {symbol,price,time,bars,points}=state
   const old=state.book[layer]??{}
   const args={symbol,price,time,layer,bars:bars[layer],daily:bars['1d'],btcBars:btc?.bars[layer],btcPrice:btc?.price,
-    high,low,confirm,points}
+    high,low,confirm,points,hourly:bars['1h'],minutes}
   const b=calculate({...args,version:'B',previous:old.b})
-  const a=layer==='4h' && hasRank(state,time)?calculate({...args,version:'A',rank:state.r,previous:old.a}):null
+  const a=layer==='4h' && hasRank(state,time)?calculate({...args,version:'A',rank:state.r,previous:old.a,observedPhase:b.phase}):null
   const next={a,b,score:old.score}
   const d=selected(next)
   if(!d?.ok){state.book[layer]=next;return d}
@@ -41,7 +41,7 @@ export function advance(state,btc,opts={}) {
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0
-    update(state,btc,layer,{high,low,confirm:closed?(opts.minuteClose??state.price):null,web:opts.web})
+    update(state,btc,layer,{high,low,confirm:closed?(opts.minuteClose??state.price):null,web:opts.web,minutes:opts.minutes})
   }
 }
 export function reasons(d){
@@ -63,7 +63,7 @@ export function firstTouchNote(d){
 
 const keys=Object.keys(layers)
 export const history=(bars,end)=>Object.fromEntries(keys.map(k=>[k,(bars[k]??[]).filter(b=>b.t+span[k]<=end)]))
-export const changed=r=>r?.b?.ok&&[r.a,r.b].some(d=>d?.ok&&d.event!=='tick')
+export const changed=r=>r?.b?.ok&&[r.a,r.b].some(d=>d?.ok&&(d.event!=='tick'||d.turned))
 
 // 回放只用已经观察到的分钟。跨分钟的异常先留在旧价，持续两分钟后从当前价触发，绝不回写。
 export function triggerBar(state,raw){

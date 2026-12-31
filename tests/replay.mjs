@@ -1,7 +1,8 @@
-// node tests/replay.mjs 回放两次极端日。加 --interval 单独核对连续样本。
+// node tests/replay.mjs 回放两次极端日。加 --interval 核对连续样本，加 --cost 核对扣费后收益。
 import assert from 'node:assert/strict'
-import { aggregate, archivedRange, replayInputs } from '../jobs/markets.mjs'
-import { calculate, estimateLiquidations, percentile, settle, sweep } from '../site/rules.js'
+import { aggregate, archiveDay, archivedRange, replayInputs } from '../jobs/markets.mjs'
+import { calculate, estimateLiquidations, percentile, score, settle, sweep } from '../site/rules.js'
+import { hourlyHistory, fundingHistory, periods } from './history.mjs'
 import { triggerBar } from '../site/engine.js'
 import { H, M, D, ALGORITHM_VERSION, jst, layers, sideLabel, span } from '../site/config.js'
 
@@ -194,15 +195,123 @@ async function replay(day, days = 1) {
   } else for (const ctx of markets) report(ctx)
 }
 
-console.log('规则版本 ' + ALGORITHM_VERSION + '，币安 USDT 永续合约。判对错使用原始一分钟最高、最低，未加入无法追溯的大户和借贷快照。')
-if (continuous) {
-  console.log('UTC 2026-09-01 至 2026-12-29，首尾日均含。日线预热从 2026-03-01 起，小时及持仓从 2026-08-01 起。')
-  console.log('每币每层各自不重叠，跨层或跨币可能相关。分母只计有明确先后的样本，排除同分钟双穿和期末未决。')
-  console.log('一直看多沿用乙版每次开判时锁住的上下 2σ，以上方先到为赢，判完才开下一次。')
-  console.log('每根本层 K 线收盘时锁定六步中估算强平美元最多且尚未触及的一格。到下次收盘还没碰到就重选。')
-  console.log('触及后从下一完整分钟起，比较原方向与反方向各 0.5σ 哪边先到，采用锁定时的 σ。没有新样本覆盖尚未判完的样本。')
-  await replay('2026-09-01', 120)
+// 若一小时内上下都到过，回到这一小时开始前的判分状态，逐分钟核实先后。
+async function resolveHour(symbol, bar, before) {
+  const day = new Date(bar.t).toISOString().slice(0, 10)
+  const minutes = (await archiveDay(symbol, day)).filter(m => m.t >= bar.t && m.t < bar.t + H)
+  assert.equal(minutes.length, 60)
+  assert.ok(minutes.every((m, i) => m.t === bar.t + i * M))
+  assert.equal(Math.max(...minutes.map(m => m.h)), bar.h)
+  assert.equal(Math.min(...minutes.map(m => m.l)), bar.l)
+  let state = before
+  for (const m of minutes) {
+    state = score(state, null, m, false)
+    if (state.finished) return state
+  }
+  assert.fail(symbol + ' 分钟与小时先后无法核对 ' + day)
+}
+
+const fee = 32
+function profit(result, rates) {
+  const { time, end, up, down, side, direction, price } = result
+  const gross = direction * ((side === 1 ? up : down) / price - 1) * 10000
+  // 开仓在收盘时点结算后。平仓在触及目标的小时/分钟内，计入其起点的资金费。
+  let funding = 0
+  for (const r of rates) {
+    if (r.t > end) break
+    if (r.t > time) funding += direction * r.rate * r.mark / price * 10000
+  }
+  return { gross, funding, net: gross - fee - funding }
+}
+
+async function trades(symbol, layer, market, bars, rates) {
+  const rows = [], width = span[layer] / H
+  let current, state
+  for (let i = 181 * width - 1; i < market[symbol].length; i++) {
+    const raw = market[symbol][i], n = (i + 1) / width
+    const closed = Number.isInteger(n)
+    if (closed) {
+      current = calculate({
+        symbol, layer, version: 'B', previous: current, price: raw.c, time: raw.t + H,
+        bars: bars[symbol].slice(n - 181, n), btcBars: bars.BTC.slice(n - 181, n),
+        btcPrice: market.BTC[i].c, confirm: raw.c
+      })
+      assert.ok(current.ok && current.version === 'B')
+    }
+    // 只有本层收盘才用收盘价更新判断。原始小时高低只判旧目标，判完的该小时不重开。
+    const before = state
+    state = score(before, closed && !before?.pending ? current : null, raw, false)
+    if (!state.finished) continue
+    const hourTie = state.finished.side === 0
+    if (hourTie) {
+      state = await resolveHour(symbol, raw, before)
+      console.log(symbol, layers[layer] + '层小时双穿', new Date(state.finished.end).toISOString(),
+        state.finished.side === 0 ? '同分钟双穿' : state.finished.side === 1 ? '先上' : '先下')
+    }
+    const result = state.finished
+    rows.push({ symbol, layer, hourTie, hit: result.hit, ...(result.side ? profit(result, rates) : {}) })
+  }
+  assert.equal(state.count, rows.filter(r => r.hit !== null).length)
+  assert.equal(state.wins, rows.reduce((wins, r) => wins + r.hit, 0))
+  assert.equal(state.unresolved, rows.length - state.count)
+  return rows
+}
+
+function costSummary(title, rows, hourlyOnly = false) {
+  console.log(title, hourlyOnly ? '仅小时，剔除小时双穿' : '小时双穿以分钟定序')
+  for (const layer of ['1h', '4h', '1d']) {
+    const all = rows.filter(r => r.layer === layer)
+    const settled = all.filter(r => r.hit !== null && !(hourlyOnly && r.hourTie))
+    const n = settled.length, wins = settled.reduce((sum, r) => sum + r.hit, 0)
+    const avg = key => (settled.reduce((sum, r) => sum + r[key], 0) / n).toFixed(2)
+    assert.ok(n && settled.every(r => Number.isFinite(r.net)))
+    console.log(layers[layer] + '层', wins + '/' + n, (100 * wins / n).toFixed(2) + '%',
+      '每次毛收益', avg('gross'), '减资金费', avg('funding'), '再减', fee, '净收益', avg('net'),
+      '基点，未定先后', all.length - n)
+  }
+}
+
+async function replayCost() {
+  console.log('规则版本', ALGORITHM_VERSION, '币安 USDT 永续乙版。各段 UTC 独立预热 181 根本层 K 线。')
+  console.log('本层收盘按收盘价更新方向、锁定上下 2σ。逐小时判定，结束小时过后的下一次本层收盘再开。期末未决不计。')
+  console.log('每次等权，以目标成交，不复利。双边共扣 32 基点，按持仓期间结算标记价与实际费率计资金费，负值为收到。')
+  console.log('结算时点与开仓重合不计，平仓所在小时起点计入。早期缺标记价以币安同合约对应 8 小时标记线开盘价估算。')
+  const all = []
+  for (const [start, end] of periods) {
+    const date = t => new Date(t).toISOString().slice(0, 10)
+    const title = date(start) + ' 至 ' + date(end - 1)
+    const market = await hourlyHistory(start, end), rates = {}, rows = []
+    for (const symbol of ['BTC', 'ETH']) {
+      rates[symbol] = await fundingHistory(symbol, start, end)
+      console.log(title, symbol, market[symbol].length, '小时，资金费', rates[symbol].length,
+        '笔，其中标记线估值', rates[symbol].filter(r => r.bar).length, '笔')
+    }
+    for (const layer of ['1h', '4h', '1d']) {
+      const bars = { BTC: aggregate(market.BTC, span[layer]), ETH: aggregate(market.ETH, span[layer]) }
+      for (const symbol of ['BTC', 'ETH']) rows.push(...await trades(symbol, layer, market, bars, rates[symbol]))
+    }
+    costSummary(title + ' 两币', rows)
+    costSummary(title + ' 两币', rows, true)
+    all.push(...rows)
+  }
+  for (const symbol of ['BTC', 'ETH']) costSummary('全期 ' + symbol, all.filter(r => r.symbol === symbol))
+  costSummary('全期两币', all, true)
+  costSummary('全期两币', all)
+}
+
+if (process.argv.includes('--cost')) {
+  await replayCost()
 } else {
-  console.log('2020 年只跑版本乙。2024 年中层另跑甲，按币安 metrics 的 count_long_short_ratio 取最近 720 个整点分位，用 sum_open_interest 估算强平。')
-  for (const day of ['2020-03-12', '2024-08-05']) await replay(day)
+  console.log('规则版本 ' + ALGORITHM_VERSION + '，币安 USDT 永续合约。判对错使用原始一分钟最高、最低，未加入无法追溯的大户和借贷快照。')
+  if (continuous) {
+    console.log('UTC 2026-09-01 至 2026-12-29，首尾日均含。日线预热从 2026-03-01 起，小时及持仓从 2026-08-01 起。')
+    console.log('每币每层各自不重叠，跨层或跨币可能相关。分母只计有明确先后的样本，排除同分钟双穿和期末未决。')
+    console.log('一直看多沿用乙版每次开判时锁住的上下 2σ，以上方先到为赢，判完才开下一次。')
+    console.log('每根本层 K 线收盘时锁定六步中估算强平美元最多且尚未触及的一格。到下次收盘还没碰到就重选。')
+    console.log('触及后从下一完整分钟起，比较原方向与反方向各 0.5σ 哪边先到，采用锁定时的 σ。没有新样本覆盖尚未判完的样本。')
+    await replay('2026-09-01', 120)
+  } else {
+    console.log('2020 年只跑版本乙。2024 年中层另跑甲，按币安 metrics 的 count_long_short_ratio 取最近 720 个整点分位，用 sum_open_interest 估算强平。')
+    for (const day of ['2020-03-12', '2024-08-05']) await replay(day)
+  }
 }

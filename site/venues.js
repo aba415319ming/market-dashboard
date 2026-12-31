@@ -17,6 +17,11 @@ export function binance(symbol) {
     oi:host+'/fapi/v1/openInterest'+param,
     accounts:host+'/futures/data/globalLongShortAccountRatio'+param+'&period=1h&limit=1',
     funding:host+'/fapi/v1/fundingRate'+param+'&limit=1',
+    fundingRange(start,end,mark=false) {
+      permitted(start,end)
+      const path=mark?'markPriceKlines':'fundingRate'
+      return host+'/fapi/v1/'+path+param+'&startTime='+start+'&endTime='+(end-1)+'&limit=1000'+(mark?'&interval=8h':'')
+    },
     klines(interval,start,end) {
       permitted(start,end)
       const limit=Math.ceil((end-start)/span[interval])

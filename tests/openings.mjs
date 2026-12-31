@@ -45,7 +45,7 @@ window.runCase=async(input)=>{
     const market=snapshot.coins.BTC
     return Object.fromEntries(Object.keys(layers).map(key=>{
       const d=selected(market.book[key])
-      return [key,d?.ok?[d.direction,d.invalid,d.rows.map(r=>[r.price,r.end])]:null]
+      return [key,d?.ok?[d.direction,d.invalid,d.phase,d.rows.map(r=>[r.price,r.near,r.end,r.probability,r.neutral])]:null]
     }))
   }
   const normal=await test(minutes)
@@ -74,7 +74,7 @@ try{
       const expected={}
       for(const k of Object.keys(layers)){
         const d=selected(current.book[k])
-        expected[k]=d?.ok?[d.direction,d.invalid,d.rows.map(r=>[r.price,r.end??null])]:null
+        expected[k]=d?.ok?[d.direction,d.invalid,d.phase,d.rows.map(r=>[r.price,r.near??null,r.end??null,r.probability,r.neutral])]:null
         if(d?.ok)counts[k]++
       }
       assert.ok(expected['1h'])
@@ -88,4 +88,4 @@ try{
     assert.deepEqual(errors,[])
   })
 }finally{server.stop()}
-console.log('BTC 2026 年 3 至 12 月，固定种子 20261231，'+pass+'/200。方向、九行价位、作废价逐值一致。各层可判次数',counts,'重定',changed,'其中作废',invalid)
+console.log('BTC 2026 年 3 至 12 月，固定种子 20261231，'+pass+'/200。方向、涨跌段、九行价位、两种概率和作废价逐值一致。各层可判次数',counts,'重定',changed,'其中作废',invalid)

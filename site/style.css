@@ -42,7 +42,7 @@ header{height:60px;justify-content:space-between;padding:0 15px 0 12px;border-bo
 #layers button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 #layers button[aria-pressed=true] span{color:inherit}
 .note{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;min-height:21px;padding:0 13px 5px 15px;font-size:12px;color:var(--soft)}
-.grid{display:grid;align-items:center;width:100%;grid-template-columns:18% 27% 18% 15% 22%;padding:0 14px;text-align:right}
+.grid{display:grid;align-items:center;width:100%;grid-template-columns:17% 25% 16% 25% 17%;padding:0 10px;white-space:nowrap;text-align:right}
 .grid>*:first-child{text-align:left}
 .labels{height:25px;background:var(--tray);font-size:12px;color:var(--soft)}
 .level{height:44px;border-bottom:1px solid var(--line);font-size:14px;letter-spacing:-.16px}
@@ -50,7 +50,13 @@ header{height:60px;justify-content:space-between;padding:0 15px 0 12px;border-bo
 .level .name{font-size:13px;font-weight:580;white-space:nowrap}
 .level .name i{font-style:normal;margin-right:2px}
 .level .price{font-size:16px;font-weight:610}
-.level .price small{color:inherit;line-height:1.12;font-size:13px}
+.level .price small{line-height:1.12;font-size:12px}
+.level .neutral{display:inline}
+.level.changed{position:relative}
+.changed>span:nth-child(-n+3){transform:translateY(-8px)}
+.level .switch{position:absolute;left:10px;bottom:3px;line-height:15px;color:var(--warn)}
+.level.edge .price small{margin-left:-18px}
+.labels span:nth-child(4){letter-spacing:-.25px}
 .level .eta{font-size:13px}
 .level b{font-weight:620}
 .level.current{background:var(--wash);color:var(--accent);font-weight:600;border-color:transparent}
@@ -79,8 +85,12 @@ a{color:var(--accent);text-underline-offset:3px}
 input{width:100%;background:var(--paper);border:1px solid var(--soft);border-radius:5px;padding:5px 9px;font-size:16px}
 #chart{height:385px;position:relative;overflow:hidden}
 @media(max-width:374px){
- .grid{padding:0 9px;grid-template-columns:19% 25% 19% 14% 23%}
- .level,.level .price,.level .price small{font-size:13px}
+ .grid{padding:0 5px;grid-template-columns:17% 24% 16% 26% 17%}
+ .level,.level .price{font-size:13px}
+ .level.edge .name{transform:translateY(-8px)}
+ .labels span:nth-child(4),.level .neutral{letter-spacing:-.75px}
+ .level .switch{left:5px}
+ .level b{font-size:12px}
  .level .name,.level .eta{font-size:12px}
  #direction{font-size:18px;gap:4px}
  .dir{padding-inline:9px}

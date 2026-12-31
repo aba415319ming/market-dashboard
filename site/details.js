@@ -1,7 +1,7 @@
 import {time,shortDate,jst,H,span,layers,number,pct,priceText,sideLabel,rowNames} from './config.js'
 import {regime} from './rules.js'
 import {selected,status,firstTouchNote} from './engine.js'
-import {chevron,esc,money,historyText,arrow} from './view.js'
+import {chevron,esc,money,historyText,arrow,movementText,phaseText,rangeText,switchText,closeToChance} from './view.js'
 const at=x=>x?' · '+shortDate(x):' · 没取到'
 const none='没取到'
 const usd=v=>Number.isFinite(v)?money(v)+' 美元':none
@@ -110,7 +110,8 @@ function conclusion(m,layer,list){
   return [line(who+'　日本时间'),line('现价 '+priceText(m.price,m.symbol)+'　'+m.source),
     line(sideLabel(d.direction)+' '+pct(d.probability),d.at),
     ...(firstTouchNote(d)?[line(firstTouchNote(d))]:[]),
-    ...d.rows.flatMap((r,i)=>r.side?[line(arrow(r.side)+rowNames[i]+' '+number(r.price)+(r.end?' 至 '+number(r.end):'')+' '+(r.touched?'已碰到，等确认':pct(r.probability)))]:[]),
+    line(phaseText(d)),...(d.movement?[line(movementText(d),d.movement.time)]:[]),
+    ...d.rows.flatMap((r,i)=>r.side?[line(arrow(r.side)+rowNames[i]+' '+number(r.price)+' '+rangeText(r)+' '+(r.touched?'已碰到，等确认':pct(r.probability)+'，只看远近 '+pct(r.neutral)+(closeToChance(r)?'，和瞎猜一样':''))+(r.switched?'，'+switchText(r):''))]:[]),
     line((d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。',d.at),
     ...list.filter(([k])=>!['cost','k','source'].includes(k)).map(([,label,value,t])=>line(label+'　'+value,t||m.time)),
     line(location.href)].join('\n')

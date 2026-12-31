@@ -31,10 +31,12 @@ const compact = text => text.replace(/\s/g, '')
 function fields(row, i, d) {
   const label = (row.side > 0 ? '↑' : row.side < 0 ? '↓' : '') + rowNames[i]
   const p = row.side ? number(row.price) : priceText(row.price, d.symbol)
-  const price = p + (row.end ? '至' + number(row.end) : '')
+  const price = p + (row.near ? number(row.near)+'–'+number(row.end) : '')
   const eta = (row.side ? duration(row.units, d.layer) : '现在')
   return [label, price, pct(row.change, row.side ? 1 : 0, true),
-    ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability), eta])]
+    ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability)+'/'+pct(row.neutral)+
+      (row.side&&Number.isFinite(row.probability)&&Math.abs(row.probability-row.neutral)<.03-1e-12?'和瞎猜一样':''), eta]),
+    ...(row.switched ? [time(row.switched.time)+'从'+number(row.switched.from)+'换成'+number(row.switched.to)] : i===4&&d.movement?[time(d.movement.time)+'未换档，'+(d.movement.repriced?'方向或波动重算':'现价变动')]:[])]
 }
 
 if (proof) await mkdir(proof, { recursive: true })
