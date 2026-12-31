@@ -1,0 +1,62 @@
+import {mkdir,readFile,writeFile,cp} from 'node:fs/promises'
+import {resolve} from 'node:path'
+import {createHash} from 'node:crypto'
+import {collectMarkets} from './markets.mjs'
+import {collectChain} from './chain.mjs'
+import {compute} from './compute.mjs'
+import {markdown} from './report.mjs'
+import {coins,H,M} from '../site/config.js'
+import {selected} from '../site/engine.js'
+import {table} from '../site/rules.js'
+import assert from 'node:assert/strict'
+
+const output=resolve(process.env.OUTPUT||'../market-out')
+const seed=process.env.SEED
+const fingerprint=createHash('sha256').update(await readFile('site/rules.js')).update(await readFile('site/config.js')).digest('hex')
+const base=process.env.BASE_URL
+async function existing(file){
+  if(seed)return JSON.parse(await readFile(resolve(seed,file),'utf8'))
+  if(!base)return {}
+  for(let i=0;i<3;i++){
+    try{
+      const r=await fetch(new URL(file+'?t='+Date.now(),base),{signal:AbortSignal.timeout(20000),cache:'no-store'})
+      if(!r.ok)throw Error('HTTP '+r.status)
+      return await r.json()
+    }catch(e){if(i===2)throw Error(file+' 旧快照读取失败，保留现有版本。'+e.message)}
+  }
+}
+const [previous,state]=await Promise.all([existing('latest.json'),existing('state.json')])
+if(previous.generated!==state.generated)throw Error('网页与状态不属于同一轮，稍后重试')
+if(process.env.CHAIN_SEED&&!state.chain)state.chain=JSON.parse(await readFile(process.env.CHAIN_SEED))
+const now=Date.now()
+function getChain(input){
+  const prices=Object.fromEntries(Object.keys(coins).map(s=>[s,input[s]?.price]))
+  return collectChain({now,prices,previous:state.chain})
+}
+const cursors=Object.values(state.checkpoints??{}).map(x=>x?.cursor).filter(Number.isFinite)
+const from=Math.min(...cursors,now-2*H)
+const markets=await collectMarkets({now,previous:previous.coins,from})
+const chain=await getChain(markets)
+const generated=Date.now()
+const size=Number(process.env.SIZE_KIB)||null
+const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size})
+next.generated=generated
+for(const [s,m] of Object.entries(snapshot.coins)){
+  const report={source:m.source,priceAt:new Date(m.time),bars:Object.values(m.bars).map(x=>x.length),rank:m.ratioSource,
+    estimates:m.points.length,whales:m.whales?.checked,loans:m.loans?.checked,flows:m.flows?.count,warnings:m.warnings}
+  console.log(s,report)
+  for(const r of Object.values(m.book)){
+    const d=selected(r)
+    if(!d?.ok)continue
+    assert.deepEqual(table(d).rows,d.rows)
+    assert.ok(d.rows.every(r=>r.price>0&&Number.isFinite(r.price)))
+  }
+}
+if(!Object.values(snapshot.coins).some(m=>m.time>generated-5*M))throw Error('两币均无新成交，保留旧快照')
+const md=markdown(snapshot)
+await mkdir(output,{recursive:true})
+await cp('site',output+'/site',{recursive:true})
+for(const [name,value] of Object.entries({'latest.md':md,'latest.json':JSON.stringify(snapshot),'state.json':JSON.stringify(next)}))
+  await writeFile(output+'/site/'+name,value)
+await writeFile(output+'/rows',ledger.map(x=>JSON.stringify(x)).join('\n')+'\n')
+console.log('快照核对通过，记录 '+ledger.length+' 行')

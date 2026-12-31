@@ -35,7 +35,8 @@ function momentum(bars, partialPrice, interval) {
     prev = close
   }
   const sigma = Math.sqrt(variance / 180 * 6)
-  if (!positive(sigma)) return null
+  // 等比序列的真实波动为零，浮点除法和对数仍可能残留几个末位的噪声。
+  if (!positive(sigma) || sigma <= 8 * Number.EPSILON) return null
   return { sigma, m: Math.log(prev / first) / (sigma * Math.sqrt(30)) }
 }
 
@@ -63,6 +64,7 @@ function passage(a, b, signedS) {
     // 极近的目标在极短时间内只有最近的镜像项有贡献。避免级数项数随距离趋零而发散。
     if (frequency * t < .0001) {
       const root = v * Math.sqrt(t)
+      if ((a - mu * t) / root > 39) return 0
       return normalTail((a - mu * t) / root) + Math.exp(theta * a) * normalTail((a + mu * t) / root)
     }
     let sum = 0
@@ -144,7 +146,7 @@ export function table({ price, sigma, s, up, down, direction = Math.sign(s) || 1
     : [null, null, null, null]
   const now = { side: 0, step: 0, price, change: 0, touched: false, source: '现价', amounts: amounts(), probability: 1, units: 0 }
   const rows = [...sides[0].reverse(), now, ...sides[1]]
-  return { rows, routes, z, miss: z > 0 ? bounded(1 - z) : null, invalid: shifted(price, -2 * direction * sigma) }
+  return { rows, routes, z, miss: rows[3].touched && rows[5].touched ? null : bounded(1 - z), invalid: shifted(price, -2 * direction * sigma) }
 }
 
 export function sweep(points, high, low) {
@@ -154,7 +156,8 @@ export function sweep(points, high, low) {
 const leverage = [[10, .35], [25, .30], [50, .25], [100, .10]]
 export function estimateLiquidations(hourly, oi = hourly) {
   const byTime = new Map(oi.filter(x => positive(x.oi)).map(x => [x.t, x.oi]))
-  const bars = hourly.slice().sort((a, b) => a.t - b.t).slice(-720)
+  const ordered = hourly.slice().sort((a, b) => a.t - b.t)
+  const bars = ordered.filter(bar => bar.t > last(ordered).t - 720 * HOUR)
   const buckets = new Map()
   for (const side of [1, -1]) {
     let open = []
