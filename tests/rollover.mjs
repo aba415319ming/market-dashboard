@@ -1,16 +1,22 @@
 // node tests/rollover.mjs <log 目录> [检查时刻的 Unix 毫秒数]
 // 默认以最后一条判断为准。读取首个有效日和末尾所需的日文件，不随历史增长反复扫描全库。
 import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { coins, layers, H, D, M, span, jst } from '../site/config.js'
 
 const root = process.argv[2]
 if (!root) throw Error('缺少 log 目录')
 const until = process.argv[3] === undefined ? null : Number(process.argv[3])
 if (until !== null && !Number.isSafeInteger(until)) throw Error('检查时刻须为 Unix 毫秒')
-const days = (await readdir(root, { withFileTypes: true }))
-  .filter(entry => entry.isFile() && /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(entry.name))
-  .map(entry => entry.name).sort()
+const days = []
+for (const year of await readdir(root, {withFileTypes:true})) {
+  if (!year.isDirectory() || !/^\d{4}$/.test(year.name)) continue
+  for (const file of await readdir(join(root, year.name), {withFileTypes:true})) {
+    if (file.isFile() && /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file.name) && file.name.startsWith(year.name+'-'))
+      days.push(join(year.name, file.name))
+  }
+}
+days.sort()
 const checks = Object.keys(coins).flatMap(symbol => Object.keys(layers).map(layer =>
   ({ symbol, layer, duration: span[layer], closes: new Set() })))
 const read = new Set()
@@ -44,7 +50,7 @@ for (const day of days) {
 for (const day of days.slice().reverse()) {
   await load(day)
   // 24 小时再加上尚未滚满的一小时，最多跨三个 UTC 自然日。
-  if (Date.parse(day.slice(0, 10)) <= latest - D - H) break
+  if (Date.parse(basename(day).slice(0, 10)) <= latest - D - H) break
 }
 
 console.log('## 连续 24 小时收盘检查\n')

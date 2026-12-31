@@ -1,9 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { mapLimit, unzip } from './markets.mjs'
-import { read } from './chain-index.mjs'
-import { ethTotal, lending } from './chain-evm.mjs'
+import { mapLimit, unzip, request, hyperInfo } from './markets.mjs'
+import { borrowers } from './chain-index.mjs'
+import { ethTotal, lending, rpc } from './chain-evm.mjs'
+import { okx, hyperliquid, blockstream, mempool } from '../site/venues.js'
+import { H as HOUR, D as DAY, jst } from '../site/config.js'
 
-const HOUR = 3600000, DAY = 24*HOUR
 const coins = ['BTC','ETH']
 const inPeriod = (a,b,unit) => Math.floor(a/unit)===Math.floor(b/unit)
 const sum = (rows,key) => rows.reduce((n,r)=>n+(r[key]??0),0)
@@ -33,10 +34,11 @@ export function bands(points) {
   })).filter(p=>p.usd>0).sort((a,b)=>a.price-b.price)
 }
 
+// https://app.hyperliquid.xyz/leaderboard
 async function leaders(previous, now) {
   if (inPeriod(previous?.at,now,DAY)) return previous
   // Fetch negotiates gzip/br. Some CDN responses are uncompressed.
-  const response = await read('https://stats-data.hyperliquid.xyz/Mainnet/leaderboard',null,60000)
+  const response = await request(hyperliquid().leaderboard,{signal:AbortSignal.timeout(60000)})
   const rows = (await response.json()).leaderboardRows
   const addresses = rows.filter(row=>/^0x[0-9a-f]{40}$/i.test(row.ethAddress) && Number(row.accountValue)>0)
     .sort((a,b)=>Number(b.accountValue)-Number(a.accountValue)).slice(0,500).map(row=>row.ethAddress.toLowerCase())
@@ -56,14 +58,14 @@ export function whaleRisk(position, prices) {
   return {coin,kind:'whale',side,price,usd:Math.abs(qty)*price}
 }
 
+// https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals
 async function whaleSnapshot(list,prices) {
   const started = Date.now()
   const results = await mapLimit(list.addresses,6,async (user,i)=>{
     // 250 reads per minute over two minutes. Each state query costs two points.
     await delay(Math.max(0,started + 240*i - Date.now()))
     try {
-      const response = await read('https://api.hyperliquid.xyz/info',{type:'clearinghouseState',user},5000)
-      const {time,assetPositions} = await response.json()
+      const {time,assetPositions} = await hyperInfo({type:'clearinghouseState',user},{signal:AbortSignal.timeout(5000)})
       if (!(Math.abs(Date.now()-time)<5*60000 && Array.isArray(assetPositions))) return
       return {at:time, points:assetPositions.map(row=>whaleRisk(row.position,prices)).filter(Boolean)}
     } catch { return }
@@ -89,16 +91,16 @@ export function addressesByReserve(csv) {
   return Object.fromEntries(coins.map(coin=>[coin,[...new Set(candidates[coin].sort((a,b)=>b.value-a.value).map(r=>r.address))].slice(0,20)]))
 }
 
+// https://github.com/okx/proof-of-reserves#reserves
 async function exchangeList(previous, now) {
   if (inPeriod(previous?.at,now,DAY)) return previous
-  const page = await (await read('https://www.okx.com/proof-of-reserves/download')).text()
-  const links = new Set(page.match(/https:\/\/static\.okx\.com\/cdn\/okx\/por\/chain\/por_csv_\d{10}_V\d+\.zip/g))
-  for (const url of Array.from(links).sort().reverse()) {
+  const source=okx()
+  const page = await (await request(source.reserves)).text()
+  for (const url of source.reserveLinks(page)) {
     const stamp = url.match(/_(\d{8})/)[1]
-    if (stamp<'20260301') continue
     if (previous?.stamp===stamp) return {...previous,at:now}
     try {
-      const csv = unzip(await (await read(url,null,45000)).arrayBuffer(),160000000)
+      const csv = unzip(await (await request(url,{signal:AbortSignal.timeout(45000)})).arrayBuffer(),160000000)
       const addresses = addressesByReserve(csv)
       if (coins.every(c=>addresses[c].length===20)) return {at:now,stamp,...addresses}
     } catch { /* the newest report can point to a missing ZIP */ }
@@ -106,11 +108,12 @@ async function exchangeList(previous, now) {
   return previous
 }
 
+// https://github.com/Blockstream/esplora/blob/master/API.md#addresses
 async function btcTotal(addresses) {
   const satoshis = await mapLimit(addresses,3,async address=>{
-    for (const site of ['blockstream.info','mempool.space']) {
+    for (const endpoint of [blockstream,mempool]) {
       try {
-        const data = await (await read('https://'+site+'/api/address/'+address,null,6500)).json()
+        const data = await (await request(endpoint(address),{signal:AbortSignal.timeout(6500)})).json()
         const n = data.chain_stats.funded_txo_sum-data.chain_stats.spent_txo_sum
         if (data.address===address && Number.isSafeInteger(n) && n>=0) return n
       } catch { /* next Esplora */ }
@@ -135,10 +138,11 @@ async function flows(previous,now) {
     const same = previous?.exchange?.[coin]?.join()===exchange[coin].join()
     const history = out.history[coin] = same ? (previous.history?.[coin]??[]).filter(h=>h.at>now-26*HOUR) : []
     try {
-      const balance = await (coin==='BTC'?btcTotal:ethTotal)(exchange[coin])
-      const net24h = dailyFlow(history,now,balance)
-      out[coin] = {at:now,source:'OKX 只算公开地址',report:exchange.stamp,count:exchange[coin].length,balance,net24h}
-      out.history[coin] = [...history.filter(h=>!inPeriod(h.at,now,HOUR)),{at:now,balance}]
+      const saved=history.find(h=>inPeriod(h.at,now,HOUR))
+      const balance = saved?.balance ?? await (coin==='BTC'?btcTotal:ethTotal)(exchange[coin])
+      const at=saved?.at??now,net24h=dailyFlow(history,at,balance)
+      out[coin] = {at,source:'OKX 只算公开地址',report:exchange.stamp,count:exchange[coin].length,balance,net24h}
+      out.history[coin] = [...history.filter(h=>!inPeriod(h.at,now,HOUR)),{at,balance}]
     } catch { out[coin] = null }
   }
   return out
@@ -150,11 +154,12 @@ function loanSummary(loan,coin) {
     ...rest,...(!rest.error && totals(points.filter(p=>p.coin===coin)))
   }))
   const points = loan.reports.flatMap(p=>p.points).filter(p=>p.coin===coin)
-  const coverage = '只含 '+new Date(loan.index.since+9*HOUR).toISOString().slice(0,16).replace('T',' ')+'（日本）以后借的'
+  const coverage = '只含 '+jst(loan.index.since)+'（日本）以后借的'
   return {
-    at:loan.at,block:loan.block,source:'Aave v3、Spark',coverage,pools,
+    at:loan.at,block:loan.block,source:'Aave v3、Spark',coverage,since:loan.index.since,pools,
     count:sum(pools,'count'),checked:sum(pools,'checked'),total:sum(pools,'total'),
-    activeUSD:sum(pools,'activeUSD'),loopUSD:sum(pools,'loopUSD'),...totals(points),points
+    activeUSD:sum(pools,'activeUSD'),loopUSD:sum(pools,'loopUSD'),loopCount:sum(pools,'loopCount'),
+    ...totals(points),points
   }
 }
 
@@ -167,15 +172,18 @@ function publicPart(report) {
 export async function collectChain({now,prices,previous}) {
   const state = previous?.state ?? {}
   const due = key=>!coins.every(c=>inPeriod(previous?.[c]?.[key]?.at,now,4*HOUR))
-  const freshWhales = due('whales'), freshLoans = due('loans')
+  const freshWhales = due('whales')
+  const freshLoans = due('loans') || coins.some(c=>!Number.isInteger(previous?.[c]?.loans?.loopCount))
   const directory = leaders(state.leaders,now).catch(()=>null)
-  const [list,flow,loan,whale] = await Promise.all([
-    directory, flows(state,now),
-    freshLoans ? lending(state.index,prices).catch(()=>null) : null,
+  // The list advances every hour, independently of the four-hour valuation.
+  const scan = borrowers(state.index,now,rpc).catch(()=>state.index)
+  const [index,list,flow,loan,whale] = await Promise.all([
+    scan, directory, flows(state,now),
+    freshLoans ? scan.then(index=>lending(index,prices)).catch(()=>null) : null,
     directory.then(list => freshWhales && list ? whaleSnapshot(list,prices) : null)
   ])
   const result = {state:{
-    index:loan?.index??state.index,leaders:list??state.leaders,
+    index,leaders:list??state.leaders,
     exchange:flow.exchange,history:flow.history
   }}
   for (const coin of coins) {
@@ -197,6 +205,12 @@ export async function collectChain({now,prices,previous}) {
     } else {
       loans = cached.loans
       points.push(...cached.points.filter(p=>p.kind==='loan'))
+    }
+    // Changing the list's start must not misdate a cached four-hour calculation.
+    if(loans && index) loans={
+      ...loans,indexFirst:index.first,indexLast:index.last,indexSince:index.since,
+      indexTotal:index.Aave.length+index.Spark.length,
+      backfillFailed:index.backfillFailed,forwardFailed:index.forwardFailed
     }
     result[coin] = {points,whales,loans,flows:flow[coin]??null}
   }

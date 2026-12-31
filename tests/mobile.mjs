@@ -1,9 +1,10 @@
 import {browser,serve} from './chrome.mjs'
-import {writeFile,mkdir} from 'node:fs/promises'
+import {execFileSync} from 'node:child_process'
+import {writeFile,mkdir,readFile} from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 const live=process.argv[2]
-const local=live?null:await serve()
+const local=live?null:await serve('site',process.env.SNAPSHOT?{'/latest.json':await readFile(process.env.SNAPSHOT)}:{})
 const dir=process.env.PROOF
 if(dir)await mkdir(dir,{recursive:true})
 try{
@@ -18,6 +19,21 @@ try{
     await wait(800)
     console.log(await evaluate('document.querySelector("main").innerText.slice(0,470)'))
     await shot('first')
+    if(live&&process.env.GITHUB_SHA){
+      const revision=await evaluate('document.documentElement.dataset.revision')
+      assert.equal(revision,process.env.GITHUB_SHA,'线上快照必须来自当前提交')
+      console.log('线上版本',revision)
+    }
+    if(live&&process.env.GITHUB_SHA&&await evaluate('document.querySelector(".empty")?.innerText.includes("分钟线未补齐")')){
+      // 云端的合约 REST 可能受地域限制。必须确认真实故障且页面已暂停，再用线上同刻快照核对六张表。
+      const {binance}=await import('../site/venues.js')
+      const status=(await fetch(binance('BTC').ticker)).status
+      assert.equal(status,451)
+      assert.deepEqual(errors,[])
+      console.log('合约分钟线受限，页面已停用，核对在线快照')
+      execFileSync(process.execPath,['tests/consistency.mjs',live],{stdio:'inherit'})
+      return
+    }
     if(process.env.ALLOW_OFFLINE && !await evaluate('document.querySelector(".level")!==null')){
       assert.match(await evaluate('document.body.innerText'),/数据不够，不下结论/)
       assert.deepEqual(errors,[])

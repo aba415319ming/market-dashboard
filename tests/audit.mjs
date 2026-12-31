@@ -6,7 +6,7 @@ const files=execFileSync('git',['ls-files','-z'],{encoding:'utf8'}).split('\0').
 const body=Object.fromEntries(files.map(f=>[f,readFileSync(f,'utf8')]))
 const content=new Set()
 for(const [name,text] of Object.entries(body)){
-  assert.match(name,/^(README\.md|AGENTS\.md|(?:site|jobs|tests|\.github\/workflows)\/[\w./-]+\.(?:m?js|html|css|svg|webmanifest|txt|yml))$/)
+  assert.match(name,/^(README\.md|AGENTS\.md|jobs\/log\.md|(?:site|jobs|tests|\.github\/workflows)\/[\w./-]+\.(?:m?js|html|css|svg|webmanifest|txt|yml))$/)
   assert.doesNotMatch(name,/(?:old|temp|bak|backup|copy|draft|latest|node_modules|fixture)[-.\/]/i)
   assert.ok(!content.has(text),'重复文件 '+name)
   content.add(text)

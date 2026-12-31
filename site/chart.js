@@ -7,14 +7,14 @@ function liquidationBars(series, market, colors) {
   const renderer = {
     draw(target) {
       target.useMediaCoordinateSpace(({context: ctx, mediaSize: {width,height}}) => {
-        const groups = [market.points?.filter(p=>p.kind==='estimate')??[], market.extras?.liquidations?.value?.points??[]]
+        const groups = [market.points?.filter(p=>p.kind==='estimate')??[], ...['gate','okx'].map(k=>market.extras?.liquidations?.value?.[k]?.points??[])]
         const limit=Math.min(width*.24,66)
         for (const [i,points] of groups.entries()) {
           const bins = new Map()
           for (const pt of points) {
             const y=series.priceToCoordinate(pt.price)
             if (y===null || y<0 || y>height || !(pt.usd>0)) continue
-            const key=Math.floor(y/9)
+            const key=Math.floor(y/12)
             const bin=bins.get(key)??{usd:0,net:0}
             bin.usd+=pt.usd
             bin.net+=pt.usd*pt.side
@@ -23,7 +23,7 @@ function liquidationBars(series, market, colors) {
           const max=Math.max(...Array.from(bins.values(),b=>b.usd))
           for (const [key,bin] of bins) {
             const w=Math.max(3,Math.round(limit*bin.usd/max))
-            const y=key*9+4*i
+            const y=key*12+4*i
             ctx.fillStyle=ctx.strokeStyle=bin.net>=0?colors.up:colors.down
             if (i) ctx.fillRect(width-w,y, w,3)
             else ctx.strokeRect(width-w+.5,y+.5,w-1,3)
@@ -57,7 +57,7 @@ export async function drawChart(container,market,decision) {
       background:{type:ColorType.Solid,color:colors.paper}},
     grid:{vertLines:{visible:false},horzLines:{visible:false}},
     rightPriceScale:{borderVisible:false,minimumWidth:77,scaleMargins:{top:.06,bottom:.06},alignLabels:true},
-    timeScale:{timeVisible:!daily,secondsVisible:false,rightOffset:11,barSpacing:6,minBarSpacing:3,borderVisible:false,
+    timeScale:{ensureEdgeTickMarksVisible:true,timeVisible:!daily,secondsVisible:false,rightOffset:11,barSpacing:6,minBarSpacing:3,borderVisible:false,
       tickMarkFormatter:(stamp,kind)=>kind>=3&&!daily?fmt(stamp).slice(11):fmt(stamp).slice(5,10)},
     localization:{locale:'zh-CN',timeFormatter:fmt,priceFormatter:p=>priceText(p,market.symbol),tickmarksPriceFormatter:list=>list.map(()=>'')},
     handleScroll:{vertTouchDrag:false},handleScale:{axisPressedMouseMove:{time:true,price:false}}

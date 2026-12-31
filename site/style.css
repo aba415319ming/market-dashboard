@@ -1,16 +1,14 @@
 :root {
   color-scheme:light dark;
   --paper:#fff;--back:#eff2f5;--ink:#152132;--soft:#566578;--line:#e3e8ee;
-  --up:#00765f;--down:#bd421d;--accent:#1854ac;--wash:#edf4ff;--tray:#f2f5f8;
-  --upbg:#e2f6ef;--downbg:#fff0e9;--warn:#995200;
+  --up:#00765f;--down:#bd421d;--accent:#1854ac;--wash:#edf4ff;--tray:#f2f5f8;--warn:#995200;
   font:14px/1.38 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
   font-variant-numeric:tabular-nums;
   -webkit-text-size-adjust:100%;
 }
 @media(prefers-color-scheme:dark){
  :root{--paper:#10151c;--back:#080b0f;--ink:#f3f7fc;--soft:#a9b7c8;--line:#28313d;
- --up:#4edbb8;--down:#ff8968;--accent:#92bbff;--wash:#1a2b42;--tray:#1c2430;
- --upbg:#14352f;--downbg:#402820;--warn:#ffc375}
+ --up:#4edbb8;--down:#ff8968;--accent:#92bbff;--wash:#1a2b42;--tray:#1c2430;--warn:#ffc375}
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--back);color:var(--ink)}
@@ -24,8 +22,8 @@ button:active,summary:active{background:var(--tray)}
 .up{color:var(--up)}
 .down{color:var(--down)}
 .warn{color:var(--warn)}
-small,.sub{display:block;color:var(--soft);font-size:12px;font-weight:450}
-header,nav,.dir,.line,.lower,.inline{display:flex;align-items:center}
+small{display:block;color:var(--soft);font-size:12px;font-weight:450}
+header,nav,.dir,.line,.lower{display:flex;align-items:center}
 header{height:60px;justify-content:space-between;padding:0 15px 0 12px;border-bottom:1px solid var(--line)}
 #coins{gap:8px;height:100%}
 #coins button{position:relative;display:flex;align-items:center;gap:5px;height:100%;font-weight:650;font-size:16px;color:var(--soft);padding:0 4px}
@@ -52,15 +50,13 @@ header{height:60px;justify-content:space-between;padding:0 15px 0 12px;border-bo
 .level .name{font-size:13px;font-weight:580;white-space:nowrap}
 .level .name i{font-style:normal;margin-right:2px}
 .level .price{font-size:16px;font-weight:610}
-.level .price small,.level .eta small{color:inherit;line-height:1.12;font-size:13px}
+.level .price small{color:inherit;line-height:1.12;font-size:13px}
 .level .eta{font-size:13px}
 .level b{font-weight:620}
 .level.current{background:var(--wash);color:var(--accent);font-weight:600;border-color:transparent}
-.changed{position:relative}
-.changed:before{position:absolute;left:-8px;top:6px;background:var(--accent);width:4px;height:4px;border-radius:50%;content:""}
 .wait{grid-column:4/-1;color:var(--warn);font-size:12px}
 .line{align-items:center;padding:0 15px;width:100%;min-height:48px;gap:8px;border-bottom:1px solid var(--line);font-weight:500}
-.line svg,.lower svg{width:18px;height:18px;color:var(--soft);flex:none}
+.line svg{width:18px;height:18px;color:var(--soft);flex:none}
 .line b{font-size:16px}
 .line .end{margin-left:auto;font-size:12px;color:var(--soft)}
 .chevron{width:7px;height:7px;border-right:1.6px solid var(--soft);border-bottom:1.6px solid var(--soft);transform:rotate(-45deg);margin:0 3px 0 auto;flex:none}
@@ -85,7 +81,7 @@ input{width:100%;background:var(--paper);border:1px solid var(--soft);border-rad
 @media(max-width:374px){
  .grid{padding:0 9px;grid-template-columns:19% 25% 19% 14% 23%}
  .level,.level .price,.level .price small{font-size:13px}
- .level .name,.level .eta,.level .eta small{font-size:12px}
+ .level .name,.level .eta{font-size:12px}
  #direction{font-size:18px;gap:4px}
  .dir{padding-inline:9px}
  #layers button{width:44px}

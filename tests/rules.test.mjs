@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { calculate, estimateLiquidations, filterSpike, percentile, regime, score, settle, sweep, table } from '../site/rules.js'
-import { H, M, span } from '../site/config.js'
+import { ALGORITHM_VERSION, H, M, span } from '../site/config.js'
 
 const near = (actual, target, err = 1e-10) =>
   assert.ok(Number.isFinite(actual) && Math.abs(actual - target) < err, actual + ' ≠ ' + target)
@@ -16,21 +16,21 @@ const inputs = { symbol: 'BTC', layer: '4h', time, price: 50000, bars: makeBars(
 const initial = calculate(inputs)
 const update = (previous, price, options = {}) => calculate({ ...inputs, previous, price, time: previous.time + M, ...options })
 
-test('4.6 验算，先比取整前的全部概率、时间、区间和作废价', () => {
+test('版本二按四节公式验算，阶段时间取中位数，作废价取整美元', () => {
+  assert.equal(ALGORITHM_VERSION, 2)
   const model = table({ price: 50000, sigma: .03, s: .2, up: [51500, 53500, 55500], down: [48800, 47000, 45200] })
   const { rows, z, routes, invalid } = model
   const probabilities = [.189377764701899, .222441851970702, .294651318393661, .473379004774777, 1,
     .526620995225223, .290593242440683, .189435062723367, .148117116346489]
-  const units = [5.725447043185, 6.000202010116, 2.940288243710, .820512725857, 0,
-    .677829850490, 2.768821203583, 6.044944312114, 5.733557343499]
+  const units = [8.637772981525, 6.000202010116, 2.940288243710, .820512725857, 0,
+    .677829850490, 2.768821203583, 6.044944312114, 8.705148170358]
   near(z, 1)
-  near(invalid, 47088.226679212436)
+  assert.equal(invalid, 47088)
   near(rows[0].price, 56950.53139491049)
   near(rows[0].end, 62877.16245509074)
   near(rows[8].price, 44048.75492038318)
   near(rows[8].end, 39896.83856665347)
-  near(rows[0].toUnits, 13.048820974343016)
-  near(rows[8].toUnits, 13.197800619543614)
+  assert.ok(rows.every(row => !('toUnits' in row)))
   for (let i = 0; i < rows.length; i++) {
     near(rows[i].probability, probabilities[i])
     near(rows[i].units, units[i])
@@ -38,7 +38,7 @@ test('4.6 验算，先比取整前的全部概率、时间、区间和作废价'
   routes.forEach((v, i) => near(v, [.294651318393661, .178727686381116, .236027752784540, .290593242440683][i]))
   assert.deepEqual(routes.map(p => Math.round(p * 100)), [29, 18, 24, 29])
   assert.deepEqual(rows.map(r => Math.round(r.probability * 100)), [19, 22, 29, 47, 100, 53, 29, 19, 15])
-  assert.deepEqual(rows.map(r => +r.units.toFixed(1)), [5.7, 6, 2.9, .8, 0, .7, 2.8, 6, 5.7])
+  assert.deepEqual(rows.map(r => +r.units.toFixed(1)), [8.6, 6, 2.9, .8, 0, .7, 2.8, 6, 8.7])
 })
 
 test('近格、远格同一分母，零偏向、临碰到、长时间未到都数值稳定', () => {
@@ -170,7 +170,7 @@ test('作废优先于收盘和冲破。收盘只收紧作废价，保留未冲�
   const reset = update(initial, initial.invalid, { bars: makeBars('4h', .001, 1) })
   assert.equal(reset.event, 'invalid')
   assert.equal(reset.direction, initial.direction)
-  near(reset.invalid, initial.invalid * Math.exp(-2 * reset.sigma))
+  assert.equal(reset.invalid, Math.round(initial.invalid * Math.exp(-2 * reset.sigma)))
   assert.equal(reset.at, reset.time)
 })
 
@@ -227,36 +227,122 @@ test('满 30 次后重验是否胜过瞎猜，最近 30 次单独保留', () => 
   assert.equal(history.last.reduce((a, b) => a + b), 0)
 })
 
-test('甲乙独立判完才配对，按先到上方的 Brier 差和标准误切换', () => {
-  let state
-  const a = { ...initial, direction: -1, version: 'A', sigma: .04, probability: .8 }
-  const b = { ...initial, direction: 1, version: 'B', sigma: .01, probability: .7 }
-  const tick = (i, h, l) => { state = settle(state, a, b, { t: time + i * M, h, l }) }
-  tick(0, 50000, 50000)
-  tick(1, 52000, 50000)
-  assert.equal(state.pairs, 0)
-  assert.equal(state.b.count, 1)
-  assert.equal(state.a.count, 0)
-  tick(2, 60000, 50000)
-  near(state.mean, .3 ** 2 - .8 ** 2)
-  for (let i = 3; i <= 31; i++) {
-    tick(i, i % 10 === 0 ? 50000 : 60000, i % 10 === 0 ? 40000 : 50000)
-    if (i === 30) assert.equal(state.version, 'A')
+test('没有换算成交密集，仍可使用 90 天真实高低点', () => {
+  const daily = Array.from({ length: 90 }, () => ({ h: 53000, l: 50000, c: 50000, v: 100 }))
+  const noProfile = calculate({ ...inputs, daily })
+  assert.equal(noProfile.up[0].source, '按波动补的')
+  const historical = daily.map((bar, i) => ({ ...bar, h: i === 0 ? 51000 : 50000 }))
+  assert.equal(calculate({ ...inputs, daily: historical }).up[0].source, '90 天前高')
+})
+
+test('ETH 存储、显示与触发用同一美元，独立判分继续保留完整 2σ 目标', () => {
+  const price = 1493.02 * Math.exp(2 * initial.sigma)
+  const bars = makeBars().map(b => ({ ...b, c: b.c / 50000 * price }))
+  const args = { ...inputs, symbol: 'ETH', bars, btcBars: inputs.bars, btcPrice: 50000, price }
+  const d = calculate(args)
+  assert.equal(d.invalid, 1493)
+  const old = { ...d, invalid: 1493.02 }
+  for (const previous of [d, old]) {
+    const step = low => calculate({ ...args, previous, time: time + M, low })
+    assert.notEqual(step(1493.01).event, 'invalid')
+    assert.equal(step(1493).event, 'invalid')
+  }
+  const first = score(null, d, { t: time, h: price, l: price })
+  near(first.pending.down, 1493.02)
+  const hit = score(first, d, { t: time + M, h: price, l: 1493.01 })
+  assert.equal(hit.finished.side, -1)
+  const bear = calculate({ ...inputs, bars: makeBars('4h', -.001) })
+  assert.equal(bear.invalid, Math.round(inputs.price * Math.exp(2 * bear.sigma)))
+  assert.equal(update(bear, bear.invalid).event, 'invalid')
+})
+
+test('30 次对 20 次仍不足以超过新门槛，对 21 次才超过', () => {
+  for (const n of [20, 21]) {
+    let history
+    for (let i = 0; i <= 30; i++) history = score(history, initial,
+      { t: time + i * M, h: i <= n ? 60000 : 50000, l: i <= n ? 50000 : 40000 })
+    assert.equal(history.wins, n)
+    assert.equal(history.proven, n === 21)
+  }
+})
+
+const a = { ...initial, direction: -1, version: 'A', r: .8, probability: .8 }
+const b = { ...initial, direction: 1, version: 'B', probability: .7 }
+const candle = (i, h = 50000, l = 50000) => ({ t: time + i * M, h, l })
+
+test('人数缺失不冻结甲，原始分钟先判旧目标，甲和配对等人数恢复再开', () => {
+  const start = settle(null, a, b, candle(0))
+  const paused = settle(start, null, b, candle(1))
+  assert.deepEqual(paused.a.pending, start.a.pending)
+  const hit = settle(paused, null, b, candle(2, 60000))
+  assert.equal(hit.a.count, 1)
+  assert.equal(hit.b.count, 1)
+  assert.equal(hit.pairs, 1)
+  assert.equal(hit.a.finished.side, 1)
+  assert.equal(hit.a.pending, undefined)
+  assert.equal(hit.waiting, undefined)
+  assert.equal(hit.selected.pending.direction, b.direction)
+  assert.equal(hit.b.pending.t, time + 2 * M)
+  const again = settle(hit, { ...a, r: null }, b, candle(3, 60000))
+  assert.equal(again.a.count, 1)
+  assert.equal(again.a.finished, null)
+  assert.equal(again.a.pending, undefined)
+  assert.equal(again.pairs, 1)
+  const resumed = settle(again, a, b, candle(4))
+  assert.equal(resumed.a.pending.t, time + 4 * M)
+  assert.equal(resumed.waiting.a.t, resumed.waiting.b.t)
+  const noFeed = settle(resumed, null, null, candle(5, 60000, 40000))
+  assert.equal(noFeed.a.unresolved, 1)
+  assert.equal(noFeed.b.unresolved, 1)
+  assert.equal(noFeed.selected.pending, undefined)
+  assert.equal(noFeed.pairs, 1)
+})
+
+test('不同时间、不同起价、不同 2σ 目标不能配对，也不能把两个独立结果拼在一起', () => {
+  for (const options of [{ time: time + M }, { at: time - M }, { price: 50000.01 }, { sigma: .04 }, { symbol: 'ETH' }]) {
+    const candidate = { ...a, ...options }
+    const start = settle(null, candidate, b, candle(0))
+    assert.equal(start.waiting, undefined)
+    const result = settle(start, candidate, b, candle(1, 60000))
+    assert.equal(result.a.count, 1)
+    assert.equal(result.b.count, 1)
+    assert.equal(result.pairs, 0)
+  }
+  const prior = settle(null, a, b, candle(0))
+  for (const key of ['up', 'down', 't']) {
+    const restored = structuredClone(prior)
+    restored.waiting.a[key]++
+    assert.equal(settle(restored, a, b, candle(1, 60000)).pairs, 0)
+  }
+})
+
+test('同一批甲乙预测按先到上方的 Brier 差和标准误切换', () => {
+  let state = settle(null, a, b, candle(0))
+  for (let i = 1; i <= 30; i++) {
+    state = settle(state, a, b, i % 10 === 0 ? candle(i, 50000, 40000) : candle(i, 60000))
+    if (i === 1) near(state.mean, .3 ** 2 - .8 ** 2)
+    if (i === 29) assert.equal(state.version, 'A')
   }
   assert.equal(state.pairs, 30)
   assert.ok(state.t < -2)
   assert.equal(state.version, 'B')
-  for (let i = 32; i < 100; i++) tick(i, 50000, 40000)
+  for (let i = 31; i < 100; i++) state = settle(state, a, b, candle(i, 50000, 40000))
   assert.ok(state.t > 2)
   assert.equal(state.version, 'A')
 })
 
-test('插针两分钟内收回才剔除。牛熊只看 200 日均线及 30 日前均线', () => {
-  const spike = { h: 120, l: 99, c: 118 }
-  const filtered = filterSpike(100, spike, [{ c: 116 }, { c: 100 }], .03)
+test('本分钟内收回只剔除触发尖峰，原始分钟仍参与判分。牛熊比较 200 日均线', () => {
+  const spike = { h: 120, l: 99, c: 100 }
+  const filtered = filterSpike(100, spike, .03)
   assert.equal(filtered.h, 100)
   assert.equal(filtered.l, 99)
-  assert.equal(filterSpike(100, spike, [{ c: 116 }, { c: 115 }, { c: 102 }], .03), spike)
+  const outside = { ...spike, c: 118 }
+  assert.equal(filterSpike(100, outside, .03), outside)
+  const raw = candle(1, 60000)
+  raw.c = 50000
+  const start = settle(null, a, b, candle(0))
+  assert.equal(filterSpike(50000, raw, .03).h, 50000)
+  assert.equal(settle(start, a, b, raw).selected.finished.side, 1)
   const trend = Array.from({ length: 230 }, (_, i) => ({ c: 100 + i }))
   assert.equal(regime(trend).label, '牛')
   assert.equal(regime(trend.reverse()).label, '熊')

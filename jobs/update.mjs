@@ -1,6 +1,6 @@
-import {mkdir,readFile,writeFile,cp} from 'node:fs/promises'
+import {mkdir,writeFile,cp} from 'node:fs/promises'
 import {resolve} from 'node:path'
-import {createHash} from 'node:crypto'
+import {ruleFingerprint} from './fingerprint.mjs'
 import {collectMarkets,refreshMarkets} from './markets.mjs'
 import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
@@ -11,22 +11,23 @@ import {table} from '../site/rules.js'
 import assert from 'node:assert/strict'
 
 const output=resolve(process.env.OUTPUT||'../market-out')
-const fingerprint=createHash('sha256').update(await readFile('site/rules.js')).update(await readFile('site/config.js')).digest('hex')
+const fingerprint=await ruleFingerprint()
 const base=process.env.BASE_URL
 async function existing(file){
   if(!base)throw Error('缺少发布地址，禁止重新初始化')
   for(let i=0;i<3;i++){
     try{
       const r=await fetch(new URL(file+'?t='+Date.now(),base),{signal:AbortSignal.timeout(20000),cache:'no-store'})
-      if(!r.ok)throw Error('HTTP '+r.status)
+      if(!r.ok)throw Object.assign(Error('HTTP '+r.status),{status:r.status})
       return await r.json()
-    }catch(e){if(i===2)throw Error(file+' 旧快照读取失败，保留现有版本。'+e.message)}
+    }catch(e){if(e.status===404||i===2)throw Error(file+' 旧快照读取失败，保留现有版本。'+e.message)}
   }
 }
 const [previous,state]=await Promise.all([existing('latest.json'),existing('state.json')])
 const now=Date.now()
 assert.ok(previous.generated>0&&previous.generated===state.generated&&state.chain?.state?.index&&
-  Object.keys(coins).every(s=>previous.coins?.[s]?.book&&state.checkpoints?.[s]?.cursor),
+  (state.algorithmVersion??1)===(previous.algorithmVersion??1)&&
+  Object.keys(coins).every(s=>previous.coins?.[s]?.book&&state.checkpoints?.[s]?.cursor&&state.checkpoints[s].book&&Array.isArray(state.saved?.[s])),
   '旧快照或进度缺失，禁止重新初始化')
 if(process.env.HOURLY==='true' && Math.floor(previous.generated/H)===Math.floor(now/H) &&
   Object.values(previous.coins).every(m=>m.bars['1h']?.at(-1)?.t+H>=Math.floor(now/H)*H)){
@@ -44,7 +45,7 @@ const chain=await getChain(markets)
 if(Date.now()-Math.min(...Object.keys(coins).map(s=>markets[s].time??0))>=M)await refreshMarkets(markets)
 const generated=Date.now()
 const size=Number(process.env.SIZE_KIB)||null
-const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size})
+const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size,revision:process.env.GITHUB_SHA})
 next.generated=generated
 for(const [s,m] of Object.entries(snapshot.coins)){
   const report={source:m.source,priceAt:new Date(m.time),bars:Object.values(m.bars).map(x=>x.length),rank:m.ratioSource,

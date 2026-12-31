@@ -1,8 +1,12 @@
-const cacheName='market-shell-1'
-const shell=['./','index.html','style.css','config.js','engine.js','rules.js','view.js','app.js','feed.js','details.js','market.svg','app.webmanifest','chart.js','vendor/lightweight-charts-5.4.0.mjs']
+const cacheName='market-shell-2'
+const shell=['./','index.html','style.css','config.js','engine.js','rules.js','view.js','app.js','feed.js','venues.js','details.js','market.svg','app.webmanifest','chart.js','vendor/lightweight-charts-5.4.0.mjs']
 self.addEventListener('install',event=>event.waitUntil(
-  caches.open(cacheName).then(c=>c.addAll(shell)).then(()=>self.skipWaiting())))
-self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()))
+  caches.open(cacheName).then(c=>c.addAll(shell.map(path=>new Request(path,{cache:'reload'})))).then(()=>self.skipWaiting())))
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+  const keys=await caches.keys()
+  await Promise.all(keys.filter(k=>k.startsWith('market-shell-')&&k!==cacheName).map(k=>caches.delete(k)))
+  await self.clients.claim()
+})()))
 self.addEventListener('fetch',event=>{
   const url=new URL(event.request.url)
   if(url.origin!==location.origin||!shell.some(path=>new URL(path,location.href).pathname===url.pathname))return

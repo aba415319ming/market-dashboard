@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createHash } from 'node:crypto'
+import {ruleFingerprint} from '../jobs/fingerprint.mjs'
 import { browser, serve } from './chrome.mjs'
 import { markdown } from '../jobs/report.mjs'
 import { table } from '../site/rules.js'
@@ -23,26 +23,16 @@ async function load(file) {
 
 const [raw, md] = await Promise.all([load('latest.json'), load('latest.md')])
 const snapshot = JSON.parse(raw)
-const fingerprint = createHash('sha256').update(await readFile('site/rules.js')).update(await readFile('site/config.js')).digest('hex')
-const sameVersion = snapshot.fingerprint === fingerprint
+const fingerprint=await ruleFingerprint()
+assert.equal(snapshot.fingerprint,fingerprint,'线上与当前规则指纹必须相同')
 assert.ok(markdown(snapshot) === md, 'latest.md 与 latest.json 复算的全文不同')
 console.log('日本时间 ' + jst(snapshot.generated) + '，latest.md 与 latest.json 重新生成的 Markdown 逐字相同。')
-console.log(sameVersion ? '快照与本地规则指纹相同，逐位核对。' : '快照规则指纹不同，存档数值仅容许浮点末位差。当前 Chrome 与 Node 仍逐位比对。')
 const compact = text => text.replace(/\s/g, '')
-function compareSaved(actual, recorded) {
-  if (sameVersion) return assert.deepEqual(actual, recorded)
-  if (typeof actual === 'number') {
-    assert.ok(Number.isFinite(recorded) && Math.abs(actual - recorded) <= 16 * Number.EPSILON * Math.max(1, Math.abs(recorded)))
-  } else if (actual && typeof actual === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(recorded))
-    for (const k of Object.keys(actual)) compareSaved(actual[k], recorded[k])
-  } else assert.equal(actual, recorded)
-}
 function fields(row, i, d) {
   const label = (row.side > 0 ? '↑' : row.side < 0 ? '↓' : '') + rowNames[i]
   const p = row.side ? number(row.price) : priceText(row.price, d.symbol)
   const price = p + (row.end ? '至' + number(row.end) : '')
-  const eta = (row.side ? duration(row.units, d.layer) : '现在') + (row.toUnits ? '至' + duration(row.toUnits, d.layer) : '')
+  const eta = (row.side ? duration(row.units, d.layer) : '现在')
   return [label, price, pct(row.change, row.side ? 1 : 0, true),
     ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability), eta])]
 }
@@ -91,17 +81,17 @@ try {
         continue
       }
       const calc = table(d)
-      compareSaved(calc.rows, d.rows)
-      compareSaved(calc.routes, d.routes)
-      compareSaved(calc.miss, d.miss)
-      if (d.event === 'initial' || d.event === 'invalid') compareSaved(calc.invalid, d.invalid)
+      assert.deepEqual(calc.rows, d.rows)
+      assert.deepEqual(calc.routes, d.routes)
+      assert.deepEqual(calc.miss, d.miss)
+      if (d.event === 'initial' || d.event === 'invalid') assert.deepEqual(calc.invalid, d.invalid)
       assert.deepEqual(view.model, calc.rows, key + ' Chrome 与 Node 的规则计算不同')
       assert.deepEqual(view.cells.map(cells => cells.map(compact)), calc.rows.map((r, i) => fields(r, i, d)))
       const signal = (d.direction > 0 ? '↑' : '↓') + sideLabel(d.direction) + pct(d.probability)
       assert.equal(compact(view.direction), signal + time(d.at) + '算')
       assert.equal(compact(view.invalid), (d.direction > 0 ? '跌破' : '涨破') + number(d.invalid) + '，这次判断作废')
       const last = record.score?.selected?.last ?? []
-      assert.ok(compact(view.history).includes('最近' + last.length + '次，对了' + last.reduce((a, b) => a + b, 0) + '次'))
+      assert.ok(compact(view.history).includes(last.length ? '最近' + last.length + '次，对了' + last.reduce((a, b) => a + b, 0) + '次' : '还没有判完的'))
       assert.equal(view.routes.length, 4)
       if (calc.routes.includes(null)) assert.deepEqual(view.routes, ['—', '—', '—', '—'])
       else {
