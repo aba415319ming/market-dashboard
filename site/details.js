@@ -48,7 +48,7 @@ function rows(snapshot,m,layer,old,live){
   const trend=regime(m.bars['1d'])
   const w=m.whales,l=m.loans,f=m.flows
   const buy=cost(m.symbol,m.price),changes=changeSince(m,d,old)
-  const rank=m.ratioTime&&m.time-m.ratioTime<8*H?pct(m.r):none
+  const rank=m.ratioTime&&m.time-m.ratioTime<8*H?pct(m.r,1):none
   const up=near(m,1),down=near(m,-1)
   const count=rec.score?.selected?.count??0
   return [
@@ -152,7 +152,7 @@ export function more(root,snapshot,m,layer,old,live,now){
     button.id='copy'
     button.textContent='复制整页结论'
     button.onclick=async()=>{
-      const lines=list.filter(([key])=>!['cost','k','source'].includes(key)).map(([key,label])=>label+'　'+root.querySelector('#more-'+key+' .value').innerText)
+      const lines=list.filter(([key])=>!['cost','k','source'].includes(key)).map(([key,label])=>label+'　'+root.querySelector('#more-'+key+' .value').firstChild.textContent)
       const result=[conclusion(root.market,layer),...lines].join('\n')
       try{
         await navigator.clipboard.writeText(result)

@@ -18,6 +18,7 @@ export function entry(m,d,hash,late=false){
   if(m.source!=='币安归档')result.status='暂'
   return result
 }
+const sourceNames={price:'成交',bars:'K 线',ratio:'多空分位',openInterest:'持仓',funding:'费率',whales:'大户',loans:'借贷',flows:'转进转出'}
 const stamp=x=>x?.[1]?x[0]+' '+jst(x[1]):'没取到'
 export function markdown(snapshot) {
   const rows=['生成时间 '+jst(snapshot.generated)+' 日本时间','', '# 行情仪表盘','',
@@ -31,7 +32,7 @@ export function markdown(snapshot) {
       if(!d?.ok || health.reason){rows.push('### '+name+'层　数据不够，不下结论 '+health.reason,'');continue}
       const info=describe(m,d,snapshot.fingerprint)
       rows.push('### '+name+'层　'+sideLabel(d.direction)+' '+pct(d.probability)+' · '+jst(d.at)+' 版本'+(d.version==='A'?'甲':'乙'),'',
-        '本表与四条路径均按 '+stamp(info.sources.price)+' 及 '+stamp(info.sources.bars)+' 的收盘线计算。'+health.warnings.join('，'),'',
+        '本表与四条路径均按 '+stamp(info.sources.price)+' 及 '+stamp(info.sources.bars)+' 的收盘线计算。'+(d.probability<.52?'几乎对半。':'')+health.warnings.join('，'),'',
         '| 阶段 | 价位 | 距现价 | 概率 | 大约多久 | 依据 |','|---|---:|---:|---:|---:|---|')
       d.rows.forEach((r,i)=>rows.push('| '+[rowNames[i],r.side?number(r.price)+(r.end?' 至 '+number(r.end):''):priceText(r.price,m.symbol),
         pct(r.change,r.side?1:0,true),r.touched?'已碰到，等确认':pct(r.probability),
@@ -41,8 +42,14 @@ export function markdown(snapshot) {
         '',d.routes.map((v,i)=>routeNames[i]+' '+pct(v,2)).join('，')+'。两边都没碰到 '+pct(d.miss,4)+'。',
         '','σ '+trim(d.sigma)+'，m '+trim(d.m)+'，s '+trim(d.s)+'，多空人数分位 '+pct(d.r,2)+'。','',
         '支持　'+(info.reasons.good.join('，')||'无')+'。反对　'+(info.reasons.bad.join('，')||'无')+'。','',
-        '本层输入　'+Object.entries(info.sources).map(([k,x])=>k+' '+stamp(x)).join(' / '),'')
+        '本层输入　'+Object.entries(info.sources).map(([k,x])=>sourceNames[k]+' '+stamp(x)).join(' / '),'')
     }
+    const total=v=>Number.isFinite(v)?number(v)+' 美元':'没取到'
+    for(const [k,label] of [['whales','大户风险估计'],['loans','借贷清算']]){
+      const x=m[k]
+      rows.push(label+'　上方 '+total(x?.up)+'，下方 '+total(x?.down)+'。'+stamp([x?.source,x?.at]),'')
+    }
+    rows.push('估算强平按 10、25、50、100 倍假设杠杆建模，仅用于选价位。持仓 24 小时变化 '+pct(m.oiChange,2,true)+'，'+stamp(['币安归档',m.oiTime])+'。','')
     rows.push('借贷覆盖　'+(m.loans?.coverage??'没取到')+'。'+(m.warnings||[]).join('，'),'')
   }
   return rows.join('\n')+'\n'

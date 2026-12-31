@@ -37,12 +37,22 @@ jobs:
             export CHAIN_SEED="$OUTPUT/seed.json"
             unset BASE_URL
           fi
-          export SIZE_KIB=$(gh api "repos/$GITHUB_REPOSITORY" --jq .size)
+          SIZE_KIB=$(gh api "repos/$GITHUB_REPOSITORY" --jq .size || echo 0)
+          if [ "$SIZE_KIB" = 0 ]; then
+            git fetch --no-tags --unshallow origin '+refs/heads/*:refs/remotes/origin/*'
+            bytes=$(git rev-list --objects origin/main origin/data origin/log | git pack-objects --stdout --quiet | wc -c)
+            SIZE_KIB=$(( (bytes + 1023) / 1024 ))
+          fi
+          export SIZE_KIB
           node jobs/update.mjs
+      - name: Chrome 逐行核对六张表
+        run: node tests/consistency.mjs "$OUTPUT/site"
       - name: 写入快照和只追加的判断
         run: node jobs/store.mjs
       - name: 逐根检查最近一天
-        run: node tests/rollover.mjs "$OUTPUT/log" | tee -a "$GITHUB_STEP_SUMMARY" "$OUTPUT/site/coverage.md"
+        run: |
+          node tests/rollover.mjs "$OUTPUT/log" > "$OUTPUT/site/coverage.md" || echo "::warning::收盘记录有缺口"
+          cat "$OUTPUT/site/coverage.md" >> "$GITHUB_STEP_SUMMARY"
       - name: 准备上版以便回退
         if: github.event_name == 'push'
         run: |

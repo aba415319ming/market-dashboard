@@ -1,6 +1,7 @@
 import {coins,H,M,span} from './config.js'
 import {more} from './details.js'
-import {advance} from './engine.js'
+import {advance,selected} from './engine.js'
+import {filterSpike} from './rules.js'
 import {tabs,quote,forecast} from './view.js'
 import {stream,usdt,candles,leverage} from './feed.js'
 const list=Object.keys(coins)
@@ -11,8 +12,8 @@ const save=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}cat
 const prior=read('last')
 let snapshot=read('snapshot')||{generated:0,coins:Object.fromEntries(list.map(s=>[s,blank(s)]))}
 let symbol=list[0],layer='4h',open=null,loading=!snapshot.generated,dirty=false
-const references={},display={}
-let lastSaved=0
+const references={},display={},closed={},spikes={}
+let lastSaved=0,pressed=false
 function current(){return snapshot.coins[symbol]}
 function render(){
   dirty=false
@@ -22,7 +23,7 @@ function render(){
   const values={coins:tabs(symbol),quote:quote(m,now,offline),forecast:forecast(m,layer,open,now,loading,offline)}
   for(const [id,value] of Object.entries(values)){
     const node=$(id)
-    if(node.__html===value)continue
+    if(node.__html===value||id==='forecast'&&pressed)continue
     const focus=node.contains(document.activeElement)?document.activeElement.dataset:null
     node.innerHTML=value
     node.__html=value
@@ -41,8 +42,11 @@ function persist(){
   if(!current().price)return
   save('snapshot',snapshot)
   save('last',Object.fromEntries(list.map(s=>[s,{price:snapshot.coins[s].price,time:snapshot.coins[s].time,
-    book:Object.fromEntries(Object.entries(snapshot.coins[s].book).map(([k,r])=>[k,(r.a||r.b)?.direction]))}])))
+    book:Object.fromEntries(Object.entries(snapshot.coins[s].book).map(([k,r])=>[k,selected(r)?.direction]))}])))
 }
+// Keep the same tap target between finger down and finger up during busy markets.
+$('forecast').addEventListener('pointerdown',()=>{pressed=true})
+for(const event of ['pointerup','pointercancel','blur'])window.addEventListener(event,()=>{pressed=false;schedule()})
 document.querySelector('main').addEventListener('click',e=>{
   const b=e.target.closest('button')
   if(!b)return
@@ -62,6 +66,11 @@ function compare(s){
 function quoteTick(s,price,time,source){
   const m=snapshot.coins[s]
   if(!(time>=m.time)||!(price>0)||time>Date.now()+30000)return
+  const base=closed[s],sigma=selected(m.book['4h'])?.sigma
+  if(base&&time-base.t<4*M&&sigma&&Math.abs(Math.log(price/base.c))>3*sigma){
+    spikes[s]??=time
+    if(time-spikes[s]<2*M)return
+  }else delete spikes[s]
   const old=m.price
   Object.assign(m,{price,time,source})
   compare(s)
@@ -72,8 +81,11 @@ function minute(s,bar){
   const m=snapshot.coins[s]
   if(!m.price||Date.now()-bar.t>2*M)return
   const end=bar.t+M
-  advance(m,snapshot.coins.BTC,{web:true,high:bar.h,low:bar.l,minuteEnd:end})
+  if(spikes[s]&&end-spikes[s]<2*M)return
+  const checked=filterSpike(closed[s]?.c,bar,[],selected(m.book['4h'])?.sigma)
+  closed[s]=checked
   if(end%H===0)refreshBars()
+  advance(m,snapshot.coins.BTC,{web:true,high:checked.h,low:checked.l,minuteEnd:end,minuteClose:checked.c})
   schedule()
 }
 async function refreshBars(){
@@ -84,7 +96,7 @@ async function refreshBars(){
     try{
       const rows=await candles(s,k,now)
       if(rows.length>=181&&rows.at(-1).t>=(m.bars[k]?.at(-1)?.t||0))m.bars[k]=rows
-      if(m.price)advance(m,snapshot.coins.BTC,{web:true})
+      if(m.price&&(!m.book[k]||s==='BTC'))advance(m,snapshot.coins.BTC,{web:true})
       schedule()
     }catch{}
   })))
@@ -94,14 +106,17 @@ async function refreshBars(){
 }
 async function getSnapshot(){
   try{
-    const response=await fetch('latest.json',{cache:'no-cache',signal:AbortSignal.timeout(5500)})
-    if(!response.ok)return
+    const first=window.firstMarketData
+    window.firstMarketData=null
+    const response=await (first||fetch('latest.json',{cache:'no-cache',signal:AbortSignal.timeout(6500)}))
+    if(!response?.ok)return
     const fresh=await response.json()
     if(!(fresh.generated>snapshot.generated)||!list.every(s=>fresh.coins?.[s]?.book))return
     const previous=snapshot
     snapshot=fresh
     for(const s of list){
-      const m=previous.coins[s]
+      const m=previous.coins[s],received=snapshot.coins[s]
+      if(m.usdt?.time>(received.usdt?.time??0))received.usdt=m.usdt
       if(m.time>snapshot.coins[s].time)quoteTick(s,m.price,m.time,m.source)
     }
     loading=false
@@ -121,11 +136,17 @@ async function extras(){
 function start(){
   render()
   if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}))
-  stream(quoteTick,(s,tick)=>{references[s]=tick;compare(s);schedule()},minute)
+  stream(quoteTick,(s,tick)=>{
+    references[s]=tick
+    const m=snapshot.coins[s],paused=m.spread>.005
+    compare(s)
+    if(paused&&m.spread<=.005)advance(m,snapshot.coins.BTC,{web:true})
+    schedule()
+  },minute)
   getSnapshot()
   refreshBars()
   checkDollar()
-  extras()
+  setTimeout(extras,1500)
   setInterval(checkDollar,30000)
   setInterval(refreshBars,60000)
   setInterval(extras,60000)

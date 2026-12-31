@@ -13,7 +13,7 @@ export const tabs=symbol=>Object.keys(coins).map(s=>'<button data-coin="'+s+'" a
 export function quote(m,now,offline){
   if(!m.time||!m.price)return '<strong>—</strong><small>币安永续 · 没取到</small>'
   const old=now-m.time>=60_000
-  const from=m.source?.includes('OKX')?'现在是 OKX 合约价':'币安永续'
+  const from=m.source?.includes('换算')?'OKX 换算':m.source?.includes('OKX')?'现在是 OKX 合约价':'币安永续'
   return '<strong>'+priceText(m.price,m.symbol)+'</strong><small class="'+(old?'warn':'')+'">'+(offline?'离线 · ':old?'上次 ':'')+from+' · '+time(m.time)+'</small>'
 }
 function directionDetail(d,m){
@@ -68,11 +68,12 @@ export function forecast(m,layer,open,now,loading=false,offline=false) {
   if(d.probability<.52)flags.push('几乎对半')
   if(other('1d')*other('1h')===-1)flags.push('小的在逆着大的走')
   if(record.web)flags.push('网页算的')
+  if(d.lastBar?.source?.includes('换算'))flags.push('K 线换算')
   if(offline)flags.push('断网 · '+time(m.time))
   flags.push(...health.warnings)
   let html='<div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+arrow(d.direction)+' '+sideLabel(d.direction)+' '+pct(d.probability)+'</span><small>'+time(d.at)+' 算</small></button><nav id="layers" aria-label="选择层级">'+
     Object.entries(layers).map(([k,name])=>'<button data-layer="'+k+'" aria-pressed="'+(layer===k)+'">'+name+' <span class="'+color(other(k))+'">'+(arrow(other(k))||'—')+'</span></button>').join('')+'</nav></div>'+
-    '<div class="note'+(flags.join(" ").length>29?" long":"")+'">'+flags.map(f=>'<span>'+f+'</span>').join('')+'</div>'+detail('direction',()=>directionDetail(d,m))+
+    '<div class="note'+(flags.join(" ").length>27?" long":"")+'">'+flags.map(f=>'<span>'+f+'</span>').join('')+'</div>'+detail('direction',()=>directionDetail(d,m))+
     '<div class="grid labels"><span>阶段</span><span>价位</span><span>距现价</span><span>概率</span><span>大约多久</span></div>'
   html+=d.rows.map((r,i)=>{
     const k='row'+i
