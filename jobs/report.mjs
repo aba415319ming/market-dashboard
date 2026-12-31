@@ -1,21 +1,22 @@
-import {selected,status,reasons} from '../site/engine.js'
-import {jst,pct,number,layers,sideLabel,routeNames,rowNames,duration,span,priceText} from '../site/config.js'
+import {selected,status,reasons,firstTouchNote} from '../site/engine.js'
+import {money} from '../site/view.js'
+import {ALGORITHM_VERSION,jst,pct,number,layers,sideLabel,routeNames,rowNames,duration,span,priceText} from '../site/config.js'
 
 export function describe(m,d,fingerprint) {
   const sources={price:[m.source,m.time],bars:[d.lastBar.source,d.lastBar.t+span[d.layer]],
     ratio:[m.ratioSource,m.ratioTime],openInterest:['币安持仓归档',m.oiTime],funding:[m.funding?.source,m.funding?.time],
     whales:[m.whales?.source,m.whales?.at],loans:[m.loans?.source,m.loans?.at],flows:[m.flows?.source,m.flows?.at]}
-  return {fingerprint,sources,reasons:reasons(d,m)}
+  return {fingerprint,sources,reasons:reasons(d)}
 }
 const trim=(v,n=6)=>Number.isFinite(v)?+v.toFixed(n):null
 export function entry(m,d,hash,late=false){
-  const result={t:d.time,symbol:d.symbol,layer:d.layer,bar:d.lastBar.t,price:d.price,event:d.event,version:d.version,
+  const result={algorithmVersion:ALGORITHM_VERSION,oiTime:m.oiTime??null,t:d.time,symbol:d.symbol,layer:d.layer,bar:d.lastBar.t,price:d.price,event:d.event,version:d.version,
     direction:d.direction,probability:d.probability,invalid:d.invalid,sigma:d.sigma,m:d.m,r:d.r,routes:d.routes,miss:d.miss,
-    rows:d.rows.map(r=>[r.price,r.end??null,trim(r.change),trim(r.probability),trim(r.units),trim(r.toUnits),r.touched,r.source]),
+    rows:d.rows.map(r=>[r.price,r.end??null,trim(r.change),trim(r.probability),trim(r.units),r.touched,r.source]),
     cells:[...d.up,...d.down].map(p=>[p.anchor,p.sigma,p.chosen,p.cells.map(c=>[trim(c.estimate,2),trim(c.whale,2),trim(c.loan,2)])]),
     lastBar:d.lastBar,...describe(m,d,hash)}
   if(late)result.late='迟到'
-  if(m.source!=='币安归档')result.status='暂'
+  result.status=m.source==='币安归档'?'已确认':'暂'
   return result
 }
 const sourceNames={price:'成交',bars:'K 线',ratio:'多空分位',openInterest:'持仓',funding:'费率',whales:'大户',loans:'借贷',flows:'转进转出'}
@@ -23,7 +24,7 @@ const stamp=x=>x?.[1]?x[0]+' '+jst(x[1]):'没取到'
 export function markdown(snapshot) {
   const rows=['生成时间 '+jst(snapshot.generated)+' 日本时间','', '# 行情仪表盘','',
     '价格以 USDT 计。日线按 UTC 收盘。方向判断上下同样远的两点，表内按另一侧第一步作界限。未归档的判断为暂记。','',
-    '规则指纹 '+snapshot.fingerprint,'']
+    '算法版本 '+snapshot.algorithmVersion+' · 规则指纹 '+snapshot.fingerprint,'']
   for(const m of Object.values(snapshot.coins)){
     rows.push('## '+m.symbol+'　'+priceText(m.price,m.symbol)+' · '+m.source+' '+jst(m.time),'')
     for(const [layer,name] of Object.entries(layers)){
@@ -32,25 +33,25 @@ export function markdown(snapshot) {
       if(!d?.ok || health.reason){rows.push('### '+name+'层　数据不够，不下结论 '+health.reason,'');continue}
       const info=describe(m,d,snapshot.fingerprint)
       rows.push('### '+name+'层　'+sideLabel(d.direction)+' '+pct(d.probability)+' · '+jst(d.at)+' 版本'+(d.version==='A'?'甲':'乙'),'',
-        '本表与四条路径均按 '+stamp(info.sources.price)+' 及 '+stamp(info.sources.bars)+' 的收盘线计算。'+(d.probability<.52?'几乎对半。':'')+health.warnings.join('，'),'',
+        '本表与四条路径均按 '+stamp(info.sources.price)+' 及 '+stamp(info.sources.bars)+' 的收盘线计算。'+(d.probability<.52?'几乎对半。':'')+[firstTouchNote(d),...health.warnings].filter(Boolean).join('，'),'',
         '| 阶段 | 价位 | 距现价 | 概率 | 大约多久 | 依据 |','|---|---:|---:|---:|---:|---|')
       d.rows.forEach((r,i)=>rows.push('| '+[rowNames[i],r.side?number(r.price)+(r.end?' 至 '+number(r.end):''):priceText(r.price,m.symbol),
         pct(r.change,r.side?1:0,true),r.touched?'已碰到，等确认':pct(r.probability),
-        r.side?duration(r.units,layer)+(r.toUnits?' 至 '+duration(r.toUnits,layer):''):'现在',r.source].join(' | ')+' |'))
+        r.side?duration(r.units,layer):'现在',r.source].join(' | ')+' |'))
       const history=rec.score?.selected?.last??[]
-      rows.push('',(d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。最近 '+history.length+' 次对 '+history.reduce((a,b)=>a+b,0)+' 次。'+(!rec.score?.selected?.proven?'还没赢过瞎猜。':''),
+      rows.push('',(d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。'+(history.length?'最近 '+history.length+' 次对 '+history.reduce((a,b)=>a+b,0)+' 次。':'还没有判完的。')+(!rec.score?.selected?.proven?'还没赢过瞎猜。':''),
         '',d.routes.map((v,i)=>routeNames[i]+' '+pct(v,2)).join('，')+'。两边都没碰到 '+pct(d.miss,4)+'。',
         '','σ '+trim(d.sigma)+'，m '+trim(d.m)+'，s '+trim(d.s)+'，多空人数分位 '+pct(d.r,2)+'。','',
         '支持　'+(info.reasons.good.join('，')||'无')+'。反对　'+(info.reasons.bad.join('，')||'无')+'。','',
         '本层输入　'+Object.entries(info.sources).map(([k,x])=>sourceNames[k]+' '+stamp(x)).join(' / '),'')
     }
-    const total=v=>Number.isFinite(v)?number(v)+' 美元':'没取到'
+    const total=v=>Number.isFinite(v)?money(v)+' 美元':'没取到'
     for(const [k,label] of [['whales','大户风险估计'],['loans','借贷清算']]){
       const x=m[k]
       rows.push(label+'　上方 '+total(x?.up)+'，下方 '+total(x?.down)+'。'+stamp([x?.source,x?.at]),'')
     }
-    rows.push('估算强平按 10、25、50、100 倍假设杠杆建模，仅用于选价位。持仓 24 小时变化 '+pct(m.oiChange,2,true)+'，'+stamp(['币安归档',m.oiTime])+'。','')
-    rows.push('借贷覆盖　'+(m.loans?.coverage??'没取到')+'。'+(m.warnings||[]).join('，'),'')
+    rows.push('强平金额按假设杠杆估的，只用来选价位。持仓 24 小时变化 '+pct(m.oiChange,2,true)+'，'+stamp(['币安归档',m.oiTime])+'。','')
+    rows.push('借贷名单从 '+(m.loans?.indexSince?jst(m.loans.indexSince):'未知日期')+' 起。清算估计　'+(m.loans?.coverage??'没取到')+'。'+(m.warnings||[]).join('，'),'')
   }
   return rows.join('\n')+'\n'
 }

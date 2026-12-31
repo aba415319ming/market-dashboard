@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { compute } from '../jobs/compute.mjs'
 import { selected } from '../site/engine.js'
-import { H, M, layers, span } from '../site/config.js'
+import { ALGORITHM_VERSION, H, M, layers, span } from '../site/config.js'
 import { table } from '../site/rules.js'
 
 const zero = Date.UTC(2031, 0, 1)
@@ -15,7 +15,7 @@ const floor = (t, step) => Math.floor(t / step) * step
 const persist = x => JSON.parse(JSON.stringify(x))
 const fingerprint = '1234567890abcdef'
 
-function market(symbol, time, { archiveUntil = 0, lows = {}, gap, rank = .5, latest = 1 } = {}) {
+function market(symbol, time, { archiveUntil = 0, lows = {}, highs = {}, closes = {}, gap, rank = .5, latest = 1 } = {}) {
   const p = price[symbol]
   const bars = {}
   for (const layer of Object.keys(layers)) {
@@ -32,7 +32,7 @@ function market(symbol, time, { archiveUntil = 0, lows = {}, gap, rank = .5, lat
   bars['1m'] = []
   for (let t = floor(first, M); t + M <= time; t += M) {
     if (t === gap) continue
-    bars['1m'].push({ t, o: p, h: p, l: p * (lows[t] ?? 1), c: p, v: 20,
+    bars['1m'].push({ t, o: p, h: p * (highs[t] ?? 1), l: p * (lows[t] ?? 1), c: p * (closes[t] ?? 1), v: 20,
       source: t < archiveUntil ? '币安归档' : 'OKX 换算' })
   }
   return { symbol, time, price: p * latest, source: '币安推送', bars, oi: [], warnings: [],
@@ -55,6 +55,9 @@ test('首次六条判断只暂记。半根分钟的旧低点不应作废，首�
   assert.ok(init.ledger.filter(x => x.layer === '4h').every(x => x.version === 'A' && x.alternate.version === 'B'))
   assert.equal(fixed(init).cursor, cursor)
   assert.equal(scored(init), undefined)
+  const before = run(init, cursor + 2 * M, { lows: { [cursor - M]: .945 } })
+  assert.equal(current(before).at, first)
+  assert.ok(before.ledger.every(row => row.event === 'tick' && row.status === '暂'))
   const ignore = run(init, cursor + 2 * M, { archiveUntil: cursor + 2 * M, lows: { [cursor - M]: .945 } })
   assert.equal(scored(ignore).count, 0)
   assert.equal(current(ignore).at, first)
@@ -66,11 +69,14 @@ test('首次六条判断只暂记。半根分钟的旧低点不应作废，首�
   assert.equal(row.event, 'invalid')
   assert.equal(row.result.end, cursor)
   assert.equal(row.result.side, -1)
-  assert.equal(row.status, undefined)
+  assert.equal(row.status, '已确认')
 })
 
-test('跨年漏跑三小时，每根 K 线按 UTC 补齐。缺失快照不补造，临时行按时序追加', () => {
-  const next = run(init, first + 3 * H)
+test('跨年漏跑两次，补足两根旧小时线和本次小时线，三层均无缺口', () => {
+  // 与定时采集一致，漏跑后拉取范围从正式进度开始，不包含第一个报价前的半根。
+  const args = inputs(init, first + 3 * H)
+  for (const m of Object.values(args.markets)) m.bars['1m'] = m.bars['1m'].filter(row => row.t >= cursor)
+  const next = persist(compute(args))
   assert.deepEqual(next.ledger.map(x => x.t), next.ledger.map(x => x.t).sort((a, b) => a - b))
   for (const symbol of symbols) {
     const own = next.ledger.filter(x => x.symbol === symbol)
@@ -85,6 +91,9 @@ test('跨年漏跑三小时，每根 K 线按 UTC 补齐。缺失快照不补造
       assert.deepEqual(table(d).rows, d.rows)
       assert.equal(d.lastBar.t + span[layer], floor(first + 3 * H, span[layer]))
     }
+    assert.equal(next.snapshot.coins[symbol].gap, false)
+    assert.equal(next.snapshot.coins[symbol].cursor, floor(first + 3 * H, M))
+    assert.deepEqual(next.snapshot.coins[symbol].warnings, [])
     assert.equal(fixed(next, symbol).cursor, cursor)
     assert.equal(scored(next, symbol), undefined)
   }
@@ -131,7 +140,7 @@ test('分钟缺口冻结正式进度，归档补齐后只追加新结果，重�
   assert.ok(JSON.stringify(args) === before, '不得修改已经传入的快照、归档或临时状态')
   assert.equal(fixed(result).cursor, until)
   assert.equal(scored(result).count, 1)
-  assert.ok(result.ledger.every(x => x.result && !x.status))
+  assert.ok(result.ledger.every(x => x.result && x.status === '已确认'))
   assert.equal(result.ledger.length, 6)
   const same = persist(compute(args))
   assert.deepEqual(same, result)
@@ -158,7 +167,190 @@ test('归档重放使用当时保存的人数分位，不把本轮较晚的分�
   const archive = run(sample, first + 3 * H, { rank: .05, archiveUntil: zero + H })
   const midnight = archive.ledger.filter(x => x.layer === '4h' && x.t === zero && x.event === 'close')
   assert.equal(midnight.length, 2)
-  assert.ok(midnight.every(x => x.r === .75 && x.version === 'A' && x.alternate.version === 'B' && !x.status))
+  assert.ok(midnight.every(x => x.r === .75 && x.version === 'A' && x.alternate.version === 'B' && x.status === '已确认'))
   assert.ok(archive.next.saved.BTC.every(item => item.t > fixed(archive).cursor))
   assert.equal(archive.next.since, first + 500)
+})
+
+test('单分钟尖峰不触发重定。归档仍按原始最高、最低判方向及每一格，双穿不计次', () => {
+  const end = cursor + M
+  const lows = { [cursor]: .9 }, highs = { [cursor]: 1.1 }
+  const wick = run(init, end, { archiveUntil: end, lows })
+  const both = run(init, end, { archiveUntil: end, lows, highs })
+  for (const symbol of symbols) for (const layer of Object.keys(layers)) {
+    const d = fixed(wick, symbol).book[layer]
+    assert.equal(selected(d).at, first)
+    assert.equal(selected(d).event, 'tick')
+    assert.equal(selected(d).invalid, current(init, symbol, layer).invalid)
+    assert.equal(d.score.selected.finished.side, -1)
+    assert.equal(d.score.selected.rows[5].hits, 1)
+    assert.equal(d.score.selected.rows[3].hits, 0)
+    assert.equal(d.score.selected.rows[3].count, 1)
+    const tie = fixed(both, symbol).book[layer].score.selected
+    assert.equal(tie.unresolved, 1)
+    assert.equal(tie.count, 0)
+    assert.equal(tie.rows[3].unresolved, 1)
+    assert.equal(tie.rows[5].unresolved, 1)
+  }
+  assert.equal(wick.ledger.filter(x => x.result?.side === -1 && x.event === 'tick').length, 6)
+  assert.equal(both.ledger.filter(x => x.result?.side === 0).length, 6)
+})
+
+test('只用已经发生的分钟。后续收回、持续或反向尖峰均不能改写先前事件和成绩', () => {
+  const cut = cursor + 2 * M, end = cut + 2 * M
+  const lows = { [cursor]: .9, [cursor + M]: .9 }
+  const brief = run(init, cut, { archiveUntil: cut, lows, closes: lows })
+  const official = (batch, t) => batch.ledger.filter(row => row.status === '已确认' && row.t <= t)
+  const prefix = official(brief, cut)
+  assert.equal(prefix.length, 12)
+  assert.ok(prefix.every(row => row.result?.side === -1 && row.event === 'tick'))
+  assert.equal(scored(brief).count, 2)
+  assert.equal(fixed(brief).spike.t, cursor)
+  for (const tail of [1, .9, 1.1]) {
+    const options = {
+      archiveUntil: end,
+      lows: { ...lows, [cut]: Math.min(tail, 1) },
+      highs: { [cut]: Math.max(tail, 1) },
+      closes: { ...lows, [cut]: tail }
+    }
+    const whole = run(init, end, options)
+    const resumed = run(brief, end, options)
+    assert.deepEqual(official(whole, cut), prefix)
+    assert.deepEqual(official(resumed, end), official(whole, end).filter(row => row.t > cut))
+    assert.deepEqual(resumed.next.checkpoints, whole.next.checkpoints)
+    if (tail === .9) assert.ok(whole.ledger.some(row => row.t === cut + M && row.event === 'invalid'))
+    if (tail === 1) assert.ok(whole.ledger.every(row => row.event === 'tick'))
+  }
+})
+
+// 每一批给出不同的持仓、人数和借贷。上方第二步窗口落在 1.05 倍现价附近，
+// 能直接从记录的小格金额核对当时到底使用了哪批快照。
+function withSources(prior, time, rank, loanUSD, oiDelta, archiveUntil = 0) {
+  const args = inputs(prior, time, { rank, archiveUntil })
+  for (const symbol of symbols) {
+    const m = args.markets[symbol], p = price[symbol]
+    m.oiTime = floor(time, H)
+    m.oi = [0, 1].map(i => ({
+      t: m.oiTime - (2 - i) * H, h: p * 1.016, l: p * 1.016, c: p * 1.016, oi: 1000 + i * oiDelta
+    }))
+    args.chain[symbol] = {
+      loans: { at: time, source: '合成借贷' },
+      points: [{ kind: 'loan', side: 1, price: p * 1.05, usd: loanUSD }]
+    }
+  }
+  return persist(compute(args))
+}
+
+test('旧收盘只用当时已公布的持仓、人数和借贷。改变后来输入不会影响早先记录', () => {
+  const seed = withSources(null, first, .4, 1111, 10)
+  const sample = withSources(seed, first + H, .75, 2222, 20)
+  const until = first + 3 * H
+  const one = withSources(sample, until, .05, 3333, 30, until)
+  const two = withSources(sample, until, .95, 9999, 90, until)
+  const closes = batch => batch.ledger.filter(row => row.event === 'close' && row.status === '已确认')
+  assert.deepEqual(closes(one), closes(two))
+  for (const symbol of symbols) {
+    const hourly = closes(one).filter(r => r.symbol === symbol && r.layer === '1h')
+    assert.deepEqual(hourly.map(x => x.t), [zero - H, zero, zero + H])
+    for (const row of hourly) {
+      const early = row.t === zero - H
+      const observed = early ? first : first + H
+      assert.equal(row.oiTime, floor(observed, H))
+      assert.equal(row.sources.openInterest[1], row.oiTime)
+      assert.equal(row.sources.ratio[1], floor(observed, H))
+      assert.equal(row.sources.loans[1], observed)
+      assert.ok(row.oiTime <= row.t && row.sources.loans[1] <= row.t)
+      const cells = row.cells.flatMap(p => p[3])
+      assert.ok(cells.some(cell => cell[2] === (early ? 1111 : 2222)))
+      const short25x = (early ? 10 : 20) * .30 * price[symbol] * 1.016 * 1.036
+      assert.ok(cells.some(cell => Math.abs(cell[0] - short25x) < .01))
+    }
+    const middle = closes(one).find(row => row.layer === '4h' && row.symbol === symbol)
+    assert.equal(middle.r, .75)
+    assert.equal(middle.sources.loans[1], first + H)
+    assert.equal(middle.oiTime, zero - H)
+    assert.equal(one.snapshot.coins[symbol].oiTime, zero + H)
+    assert.equal(one.snapshot.coins[symbol].r, .05)
+  }
+})
+
+test('多空人数中断，正式重放仍给甲及原配对结算，但不能新开甲', () => {
+  const at = first + H
+  const noRank = run(init, at, { rank: null })
+  const hit = floor(at, M) + M
+  const until = hit + 2 * M
+  const archive = run(noRank, until, { rank: null, lows: { [hit]: .945 }, archiveUntil: until })
+  for (const symbol of symbols) {
+    const middle = fixed(archive, symbol).book['4h']
+    assert.equal(selected(middle).version, 'B')
+    assert.equal(middle.score.a.count, 1)
+    assert.equal(middle.score.b.count, 1)
+    assert.equal(middle.score.pairs, 1)
+    assert.equal(middle.score.a.pending, undefined)
+    assert.equal(middle.score.waiting, undefined)
+    assert.ok(middle.score.b.pending)
+  }
+})
+
+test('升级时旧成绩、旧配对清零。同版本只改代码指纹，保留新成绩和起算时间', () => {
+  const until = cursor + 2 * M
+  const prior = run(init, until, { archiveUntil: until, lows: { [cursor]: .945 } })
+  assert.equal(scored(prior).count, 1)
+  assert.equal(fixed(prior).book['4h'].score.pairs, 1)
+  for (const version of [undefined, 1]) {
+    const legacy = structuredClone(prior)
+    legacy.snapshot.algorithmVersion = version
+    legacy.next.algorithmVersion = version
+    const start = until + 2 * M
+    const fresh = run(legacy, start, { archiveUntil: start })
+    assert.equal(fresh.snapshot.algorithmVersion, ALGORITHM_VERSION)
+    assert.equal(fresh.next.algorithmVersion, ALGORITHM_VERSION)
+    assert.equal(fresh.next.since, start + 500)
+    assert.equal(scored(fresh)?.count ?? 0, 0)
+    assert.equal(fixed(fresh).book['4h'].score?.pairs ?? 0, 0)
+    assert.ok(fresh.ledger.every(row => !row.result))
+    const next = start + 2 * M
+    const v2 = run(fresh, next, { archiveUntil: next, lows: { [start + M]: .945 } })
+    assert.equal(scored(v2).count, 1)
+    const args = inputs(v2, next + M, { archiveUntil: next + M })
+    args.fingerprint = 'new-ui-only'
+    const kept = persist(compute(args))
+    assert.equal(kept.next.since, fresh.next.since)
+    assert.equal(scored(kept).count, 1)
+    assert.equal(fixed(kept).book['4h'].score.pairs, 1)
+    assert.deepEqual(scored(kept).pending, scored(v2).pending)
+  }
+})
+
+test('首判、重定、暂记、正式、缺快照与停用的每条日志都带算法版本', () => {
+  const interim = run(init, first + 3 * H)
+  const archived = run(init, cursor + 2 * M, { archiveUntil: cursor + 2 * M, lows: { [cursor]: .945 } })
+  const gap = run(init, cursor + 3 * M, { gap: cursor + M })
+  const entries = [init, interim, archived, gap].flatMap(batch => batch.ledger)
+  assert.ok(entries.some(x => x.status === '暂' && x.event === 'tick'))
+  assert.ok(entries.some(x => x.missing))
+  assert.ok(entries.some(x => x.result))
+  assert.ok(entries.some(x => x.reason))
+  assert.ok(entries.some(x => x.alternate))
+  for (const row of entries) {
+    assert.equal(row.algorithmVersion, ALGORITHM_VERSION)
+    if (row.alternate) assert.equal(row.alternate.algorithmVersion, ALGORITHM_VERSION)
+  }
+})
+
+test('临时分钟缺口下次补齐，不能用恢复时刻覆盖缺口内的收盘或漏记第一次作废', () => {
+  const gap = cursor + M, hit = gap + 2 * M
+  const missing = run(init, first + 2 * H, { gap })
+  assert.ok(missing.snapshot.coins.BTC.gap)
+  assert.equal(missing.snapshot.coins.BTC.cursor, gap)
+  const repaired = run(missing, first + 3 * H, { lows: { [hit]: .945 } })
+  for (const symbol of symbols) {
+    assert.equal(repaired.snapshot.coins[symbol].gap, false)
+    const records = repaired.ledger.filter(x => x.symbol === symbol && x.layer === '1h')
+    const closes = records.filter(row => row.event === 'close')
+    assert.deepEqual(closes.map(row => row.t), [zero - H, zero, zero + H])
+    assert.ok(closes.every(row => row.bar + H === row.t && row.status === '暂'))
+    assert.deepEqual(records.filter(row => row.event === 'invalid').map(row => row.t), [hit + M])
+    assert.equal(scored(repaired, symbol), undefined)
+  }
 })

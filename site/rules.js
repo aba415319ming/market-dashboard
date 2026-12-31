@@ -131,7 +131,7 @@ function passage(a, b, signedS) {
   return { f, quantile }
 }
 
-// 标准正态右尾。短时分支中仅用于求中位数和四分位数。
+// 标准正态右尾。短时分支中仅用于求中位数。
 function normalTail(x) {
   if (x < 0) return 1 - normalTail(-x)
   if (x >= 8.3) return 0
@@ -175,8 +175,7 @@ export function table({ price, sigma, s, up, down, direction = Math.sign(s) || 1
     rows.forEach((row, k) => {
       const { f, quantile } = stats[i][k]
       row.probability = quantile && z > 0 ? bounded(f / z) : null
-      row.units = quantile ? quantile(k === 3 ? .25 : .5) : null
-      if (k === 3) row.toUnits = quantile ? quantile(.75) : null
+      row.units = quantile ? quantile(.5) : null
     })
   }
   const [u, d] = stats
@@ -184,7 +183,7 @@ export function table({ price, sigma, s, up, down, direction = Math.sign(s) || 1
     : [null, null, null, null]
   const now = { side: 0, step: 0, price, change: 0, touched: false, source: '现价', amounts: amounts(), probability: 1, units: 0 }
   const rows = [...sides[0].reverse(), now, ...sides[1]]
-  return { rows, routes, z, miss: rows[3].touched && rows[5].touched ? null : bounded(1 - z), invalid: shifted(price, -2 * direction * sigma) }
+  return { rows, routes, z, miss: rows[3].touched && rows[5].touched ? null : bounded(1 - z), invalid: Math.round(shifted(price, -2 * direction * sigma)) }
 }
 
 export function sweep(points, high, low) {
@@ -261,21 +260,6 @@ function references(daily) {
   }
   for (const n of [20, 50, 200]) {
     if (daily.length >= n) add(average(daily.slice(-n)), n + ' 日均线')
-  }
-  if (daily.length >= 90) {
-    // 按典型价将日成交量落入 0.1% 对数格，取成交量最大的格。
-    const bins = new Map()
-    for (const { h, l, c, v } of daily.slice(-90)) {
-      if (![h, l, c, v].every(positive)) continue
-      const p = (h + l + c) / 3
-      const key = Math.floor(ln(p) * 1000)
-      const bin = bins.get(key) ?? { sum: 0, v: 0 }
-      bin.v += v
-      bin.sum += p * v
-      bins.set(key, bin)
-    }
-    const densest = [...bins.values()].sort((a, b) => b.v - a.v)[0]
-    if (densest) add(densest.sum / densest.v, '90 天成交密集')
   }
   return refs
 }
@@ -357,7 +341,8 @@ export function calculate({
   const old = previous?.ok && previous.layer === layer && previous.symbol === symbol ? previous : null
   high = Math.max(price, positive(high) ? high : price)
   low = Math.min(price, positive(low) ? low : price)
-  const invalidated = old && (old.direction > 0 ? low <= old.invalid : high >= old.invalid)
+  const oldInvalid = old && Math.round(old.invalid)
+  const invalidated = old && (old.direction > 0 ? low <= oldInvalid : high >= oldInvalid)
   const closed = old && last(bars).t !== old.lastBar.t
   const broken = (p, side) => distance(side === 1 ? high : low, p.price, side) >= (.5 - 1e-12) * old.sigma ||
     (positive(confirm) && distance(confirm, p.price, side) >= (.1 - 1e-12) * old.sigma)
@@ -389,27 +374,27 @@ export function calculate({
   if (!positive(down[2].price)) return failed
   const result = table({ price, sigma: state.sigma, s: state.s, direction: state.direction, up, down })
   if (old && event !== 'invalid' && old.direction === state.direction) {
-    result.invalid = closed ? (state.direction > 0 ? Math.max : Math.min)(old.invalid, result.invalid) : old.invalid
+    result.invalid = closed ? (state.direction > 0 ? Math.max : Math.min)(oldInvalid, result.invalid) : oldInvalid
   }
   return { ok: true, symbol, layer, price, time, event, ...state, up, down, ...result }
 }
 
-// 回放时最多看后面两根分钟线来确认异常尖峰是否已收回。只剔除尖峰一侧。
-export function filterSpike(previousClose, minute, nextTwo = [], sigma) {
+// 只处理本分钟内已收回的尖峰。跨分钟的观察由 engine.js 顺序推进。
+export function filterSpike(previousClose, minute, sigma) {
   if (!positive(previousClose) || !positive(sigma)) return minute
   const hi = shifted(previousClose, 3 * sigma), lo = shifted(previousClose, -3 * sigma)
-  const closes = [minute, ...nextTwo.slice(0, 2)].map(x => x.c)
-  const up = minute.h > hi && closes.some(c => c <= hi && c >= lo)
-  const down = minute.l < lo && closes.some(c => c <= hi && c >= lo)
+  if (minute.c < lo || minute.c > hi) return minute
+  const up = minute.h > hi, down = minute.l < lo
   if (!up && !down) return minute
-  const c = (up && minute.c > hi) || (down && minute.c < lo) ? previousClose : minute.c
-  return { ...minute, c, h: up ? Math.max(previousClose, c) : minute.h, l: down ? Math.min(previousClose, c) : minute.l, spike: true }
+  return { ...minute, h: up ? Math.max(previousClose, minute.c) : minute.h,
+    l: down ? Math.min(previousClose, minute.c) : minute.l, spike: true }
 }
 
 // 判对错用锁定的对称目标。当前方向、价位、跟随收紧的作废线均不能修改旧判断。
 function forecast(d, t) {
   return {
-    t, up: shifted(d.price, 2 * d.sigma), down: shifted(d.price, -2 * d.sigma),
+    t, time: d.time, at: d.at, price: d.price, symbol: d.symbol, layer: d.layer,
+    up: shifted(d.price, 2 * d.sigma), down: shifted(d.price, -2 * d.sigma),
     direction: d.direction, probabilityUp: d.direction > 0 ? d.probability : 1 - d.probability
   }
 }
@@ -445,7 +430,7 @@ function scoreRow(previous, row, d, minute) {
       delete state.pending
     } else if (first && !p.firstHit) state.pending = { ...p, firstHit: true }
   }
-  if (!state.pending && Number.isFinite(row.probability)) {
+  if (!state.pending && Number.isFinite(row?.probability)) {
     if (row.side === 0) {
       // 现价就是起点，必达，不与其余八行混算。
       state.count++
@@ -463,75 +448,96 @@ function scoreRow(previous, row, d, minute) {
 }
 
 export function score(previous, decision, minute, includeRows = true) {
-  if (!decision?.ok || !minute || !positive(minute.h) || !positive(minute.l) || minute.t <= previous?.t) return previous
+  if (!minute || !positive(minute.h) || !positive(minute.l) || minute.t <= previous?.t) return previous
+  const active = decision?.ok ? decision : null
+  if (!active && !previous) return
   const state = previous ? { ...previous } : {
     count: 0, wins: 0, last: [], unresolved: 0, winRate: null, proven: false,
-    startPrice: decision.price, lastPrice: decision.price, invested: false, wealth: 1, trades: 0
+    startPrice: active.price, lastPrice: active.price, invested: false, wealth: 1, trades: 0
   }
   state.t = minute.t
+  // 先用归档的原始分钟高低判完旧目标。输入中断只会阻止新开，不会冻结旧目标。
   state.finished = finish(state.pending, minute)
   if (state.finished) {
+    delete state.pending
     if (state.finished.side === 0) state.unresolved++
     else {
       state.count++
       state.wins += state.finished.hit
       state.winRate = state.wins / state.count
       state.last = [...state.last.slice(-29), state.finished.hit]
-      state.proven = state.count >= 30 && state.winRate - .64 / Math.sqrt(state.count) > .5
     }
   }
-  if (!state.pending || state.finished) state.pending = forecast(decision, minute.t)
-  if (state.invested) state.wealth *= decision.price / state.lastPrice
-  if (state.invested !== (decision.direction > 0)) {
+  state.proven = state.count >= 30 && state.winRate - .98 / Math.sqrt(state.count) > .5
+  const rows = active?.rows ?? state.rows
+  if (includeRows && rows) {
+    state.rows = rows.map((_, i) => scoreRow(previous?.rows?.[i], active?.rows?.[i], active, minute))
+  }
+  if (!active) return state
+  if (!state.pending) state.pending = forecast(active, minute.t)
+  if (state.invested) state.wealth *= active.price / state.lastPrice
+  if (state.invested !== (active.direction > 0)) {
     state.invested = !state.invested
     state.wealth *= .999
     state.trades++
   }
-  state.lastPrice = decision.price
+  state.lastPrice = active.price
   state.returnRate = state.wealth - 1
-  state.holdRate = decision.price / state.startPrice - 1
-  if (includeRows) state.rows = decision.rows.map((row, i) => scoreRow(previous?.rows?.[i], row, decision, minute))
+  state.holdRate = active.price / state.startPrice - 1
   return state
 }
 
-// 两版必须同时开考，各自先碰到的结果独立冻结。只保留一对待判目标、均值和平方差和。
-function pairScores(state, a, b, minute) {
-  const p = state.waiting
-  if (p) {
-    const first = p.finishedA || finish(p.a, minute)
-    const second = p.finishedB || finish(p.b, minute)
-    if (first && second) {
-      if (first.side && second.side) {
-        const diff = second.loss - first.loss
-        state.pairs++
-        const delta = diff - state.mean
-        state.mean += delta / state.pairs
-        state.sumSquares += delta * (diff - state.mean)
-        const se = state.pairs < 2 ? null : Math.sqrt(state.sumSquares / (state.pairs - 1) / state.pairs)
-        state.t = se ? state.mean / se : null
-        if (state.pairs >= 30) {
-          // 方差恰为零且差一直同号时，取标准误趋近零的极限，避免写入无穷大。
-          if (se ? state.t >= 2 : state.mean > 0) state.version = 'A'
-          if (se ? state.t <= -2 : state.mean < 0) state.version = 'B'
-        }
-      }
-      delete state.waiting
-    } else if (first || second) state.waiting = { ...p, finishedA: first, finishedB: second }
-  }
-  if (!state.waiting && a && b) state.waiting = { a: forecast(a, minute.t), b: forecast(b, minute.t) }
+function sameTargets(a, b) {
+  return a && b && positive(a.price) && a.price === b.price && a.t === b.t && a.time === b.time && a.at === b.at &&
+    a.symbol === b.symbol && a.layer === b.layer && a.up === b.up && a.down === b.down
 }
 
-export function settle(previous, decisionA, decisionB, minute) {
-  if (!decisionB?.ok || !minute || !positive(minute.h) || !positive(minute.l) || minute.t <= previous?.selected?.t) return previous
-  const a = decisionA?.ok && decisionA.version === 'A' ? decisionA : null
-  const state = previous ? { ...previous } : { pairs: 0, mean: 0, sumSquares: 0, t: null, version: decisionB.layer === '4h' ? 'A' : 'B' }
-  if (decisionB.layer === '4h') {
-    if (a) state.a = score(previous?.a, a, minute, false)
-    state.b = score(previous?.b, decisionB, minute, false)
-    pairScores(state, a, decisionB, minute)
+// 两版必须在同一时刻、同一起价押同一对目标，故只判一次上下先后。
+// 每对差值只累计样本数、均值和离均差平方和。
+function pairScores(state, a, b, minute) {
+  const p = state.waiting
+  if (p && !sameTargets(p.a, p.b)) delete state.waiting
+  if (state.waiting) {
+    const result = finish(p.a, minute)
+    if (!result) return
+    delete state.waiting
+    if (result.side) {
+      const diff = (p.b.probabilityUp - Number(result.side === 1)) ** 2 - result.loss
+      state.pairs++
+      const delta = diff - state.mean
+      state.mean += delta / state.pairs
+      state.sumSquares += delta * (diff - state.mean)
+      const se = state.pairs < 2 ? null : Math.sqrt(state.sumSquares / (state.pairs - 1) / state.pairs)
+      state.t = se ? state.mean / se : null
+      if (state.pairs >= 30) {
+        // 方差恰为零且差一直同号时，取标准误趋近零的极限，避免写入无穷大。
+        if (se ? state.t >= 2 : state.mean > 0) state.version = 'A'
+        if (se ? state.t <= -2 : state.mean < 0) state.version = 'B'
+      }
+    }
   }
-  const selected = a && state.version === 'A' ? a : decisionB
+  if (a && b) {
+    const first = forecast(a, minute.t), second = forecast(b, minute.t)
+    if (sameTargets(first, second)) state.waiting = { a: first, b: second }
+  }
+}
+
+// minute 必须是原始分钟线，不能使用剔除插针后的价格。缺多空人数时 decisionA 为 null。
+export function settle(previous, decisionA, decisionB, minute) {
+  if (!minute || !positive(minute.h) || !positive(minute.l) || minute.t <= previous?.selected?.t) return previous
+  const a = decisionA?.ok && decisionA.version === 'A' && Number.isFinite(decisionA.r) &&
+    decisionA.r >= 0 && decisionA.r <= 1 ? decisionA : null
+  const b = decisionB?.ok ? decisionB : null
+  if (!previous && !b) return
+  const layer = b?.layer ?? previous.layer
+  const state = previous ? { ...previous } : { layer, pairs: 0, mean: 0, sumSquares: 0, t: null, version: layer === '4h' ? 'A' : 'B' }
+  if (layer === '4h') {
+    if (a || previous?.a) state.a = score(previous?.a, a, minute, false)
+    state.b = score(previous?.b, b, minute, false)
+    pairScores(state, a, b, minute)
+  }
+  const selected = a && state.version === 'A' ? a : b
   state.selected = score(previous?.selected, selected, minute)
-  if (decisionB.layer !== '4h') state.b = state.selected
+  if (layer !== '4h') state.b = state.selected
   return state
 }

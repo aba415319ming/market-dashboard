@@ -1,6 +1,6 @@
 import {time,shortDate,jst,H,span,layers,number,pct,priceText,sideLabel,rowNames} from './config.js'
 import {regime} from './rules.js'
-import {selected,status} from './engine.js'
+import {selected,status,firstTouchNote} from './engine.js'
 import {chevron,esc,money,historyText,arrow} from './view.js'
 const at=x=>x?' · '+shortDate(x):' · 没取到'
 const none='没取到'
@@ -12,7 +12,10 @@ function near(m,side){
   const first=all.sort((a,b)=>side*(a.price-b.price))[0]
   return first?number(first.price):'—'
 }
-const format=(name,v,n=2)=>Number.isFinite(v)?name+' '+number(v,n):name+'没取到'
+const liveLine=(name,v,t,format)=>Number.isFinite(v)&&t?'币安'+name+' '+format(v)+at(t):''
+function realLine(name,v){
+  return name+'　'+(v?'多单 '+usd(v.long)+'，空单 '+usd(v.short):none)
+}
 function both(r){
   return r?'上方 '+usd(r.up)+'，下方 '+usd(r.down):none
 }
@@ -39,7 +42,7 @@ function sourceText(snapshot,m){
     '大户　'+dated(m.whales)+'。借贷　'+dated(m.loans)+'。转进转出　'+dated(m.flows)+'。',
     'MVRV　'+dated(m.extras?.mvrv)+'。恐惧贪婪　'+dated(m.extras?.fear)+'。持仓　'+dated(m.extras?.cme)+'。',
     '大事　'+dated(m.extras?.events)+'。',m.warnings?.join('。'),
-    '仓库体积 '+(snapshot.size?number(snapshot.size/1024,2)+' MB':none)+'。规则 '+(snapshot.fingerprint?.slice(0,12)||'网页本地版'))+
+    '仓库体积 '+(snapshot.size?number(snapshot.size/1024,2)+' MB':none)+'。算法版本 '+snapshot.algorithmVersion+' · 规则 '+(snapshot.fingerprint?.slice(0,12)||'网页本地版'))+
     '<p><a href="./latest.md">三层文字快照</a>　<a href="./latest.json">计算输入</a>　<a href="./coverage.md">连续记录</a></p>'
 }
 function rows(snapshot,m,layer,old,live){
@@ -56,27 +59,33 @@ function rows(snapshot,m,layer,old,live){
       text('用日线收盘与 200 日均线比较，再看均线过去 30 天的方向。2020 年以来只有两三轮，无法验证，只当背景。','MVRV 是市值与持币人成本总额的比值。'+dated(x.mvrv))],
     ['change','从上次看到现在',changes[0],m.time,text(changes[1])],
     ['k','K 线图',layers[layer]+'层 · '+({'1d':'日线','4h':'4 小时','1h':'1 小时'})[layer],last?.t+span[layer],
-      '<div id="chart"></div><div class="detail">虚线为作废价。空心是估算强平，实心是 24 小时真实强平。两组各按最大值定标。<p><a href="https://www.tradingview.com/" rel="noopener">TradingView Lightweight Charts™</a> 5.4.0 · <a href="./vendor/LICENSE.txt">许可与署名</a></p></div>'],
+      '<div id="chart"></div><div class="detail">虚线为作废价。空心是估算强平，实心从上到下分别是 Gate 和 OKX 的 24 小时记录，三组各自定标。<p><a href="https://www.tradingview.com/" rel="noopener">TradingView Lightweight Charts™</a> 5.4.0 · <a href="./vendor/LICENSE.txt">许可与署名</a></p></div>'],
     ['liquidation','强平在哪','↑ '+up+'　↓ '+down,m.oiTime,
-      text('上方最近一档 '+up+'，下方最近一档 '+down+'。按币安持仓估算，假设 10、25、50、100 倍杠杆各占 35%、30%、25%、10%，维持保证金率 0.4%。',
-      '24 小时真实强平　多单 '+usd(real?.value.long)+'，空单 '+usd(real?.value.short)+'。'+dated(real)+'。不含币安，不与估算相加。')],
+      text('上方最近一档 '+up+'，下方最近一档 '+down+'。强平金额按假设杠杆估的，只用来选价位。假设 10、25、50、100 倍杠杆各占 35%、30%、25%、10%，维持保证金率 0.4%。',
+      '24 小时真实强平，不含币安。'+at(real?.time),
+      realLine('Gate 成交价',real?.value.gate),realLine('OKX 公开抽样，按破产价折算',real?.value.okx))],
     ['leverage','杠杆','人数比排在 '+rank,m.ratioTime,
       text('过去 720 个整点的多空人数比分位 '+rank+'，取自 '+(m.ratioSource||none)+'。越高表示做多越拥挤。',
-      '币安持仓 24 小时变化 '+pct(m.oiChange,2,true)+at(m.oiTime)+'。折算每 8 小时费率 '+pct(m.funding?.rate,4,true)+'，'+dated(m.funding)+'。',
-      '下列币安数据只供查看。',format('持仓',live.oi)+at(live.oiAt),format('多空人数比',live.ratio,3)+at(live.ratioAt),'资金费率 '+pct(live.fee,4,true)+at(live.feeAt))],
+      liveLine('持仓 24 小时变化',m.oiChange,m.oiTime,v=>pct(v,2,true)),
+      '折算每 8 小时费率 '+pct(m.funding?.rate,4,true)+'，'+dated(m.funding)+'。',
+      liveLine('持仓',live.oi,live.oiAt,v=>number(v,2)),liveLine('多空人数比',live.ratio,live.ratioAt,v=>number(v,3)),
+      liveLine('资金费率',live.fee,live.feeAt,v=>pct(v,4,true)))],
     ['whale','链上大户',w?w.count+' 笔在 30% 内':none,w?.at,
       text(w?'Hyperliquid 已查 '+w.checked+' / '+w.total+' 户。只统计强平价明确、离现价不超过 30% 的仓位。':'本次没取到，按零计算。',
       both(w),'风险估计，保证金变化会改变强平价。名单'+at(w?.listAt))],
-    ['loan','链上借贷',l?l.count+' 笔超过 10 万美元':none,l?.at,
-      text(l?.coverage??'本次没取到，按零计算。',...(l?.pools||[]).map(p=>p.name+'　'+(p.error?none:'已查 '+p.checked+'/'+p.total+' 户，'+both(p))),
-        '正在被清　'+usd(l?.activeUSD),'ETH 类循环贷　'+usd(l?.loopUSD),
+    ['loan','链上借贷',l?'已发现 '+number(l.indexTotal??l.total)+' · 循环借贷 '+number(l.loopCount):none,l?.at,
+      text(l?.indexSince?'名单从 '+jst(l.indexSince)+' 起。两个池分别计户。':'',
+        l?.backfillFailed?'向前补名单暂时中断，下次接着补。':'',l?.forwardFailed?'最新借款人尚未补全。':'',
+        l?'已复查 '+number(l.checked)+' 户，债务超过 10 万美元 '+number(l.count)+' 户。清算估计'+l.coverage+'。':'本次没取到，按零计算。',
+        ...(l?.pools||[]).map(p=>p.name+'　'+(p.error?none:'已查 '+p.checked+'/'+p.total+' 户，'+both(p))),
+        '正在被清　'+usd(l?.activeUSD),'ETH 类循环借贷　'+number(l?.loopCount)+' 户，'+usd(l?.loopUSD),
         '按 BTC 和 ETH 同比例涨跌估计，其余资产价格固定。清算奖励按抵押资产分别计算。')],
-    ['flows','转进转出',Number.isFinite(f?.net24h)?'净流入 '+number(f.net24h,2)+' '+m.symbol:f?'还没满 24 小时':none,f?.at,
-      text(f?f.source+'，共 '+f.count+' 个，储备名单日期 '+f.report+'。':'只算交易所自行公开的地址。','按同一组地址的余额变化计算，不参与方向和价位判断。')],
+    ['flows','转进转出','只算 OKX · '+(Number.isFinite(f?.net24h)?'净流入 '+number(f.net24h,2)+' '+m.symbol:f?'还没满 24 小时':none),f?.at,
+      text(f?f.source+'，共 '+f.count+' 个，储备名单日期 '+f.report+'。':'只算 OKX 自行公开的地址。','按同一组地址的余额变化计算，不参与方向和价位判断。')],
     ['events','未来七天大事',events?(events.value.length?events.value.length+' 场':'已知日程为空'):none,events?.time,
       text(...(events?.value??[]).map(e=>shortDate(e.time)+'　'+e.name),dated(events))],
     ['misc','别的数据',x.fear?'恐惧贪婪 '+x.fear.value+' / 100':none,x.fear?.time,
-      text('恐惧贪婪指数 '+(x.fear?.value??none)+'，'+dated(x.fear),'CME 每周持仓　'+(x.cme?.value??none)+'。'+dated(x.cme))],
+      text('恐惧贪婪指数 '+(x.fear?.value??none)+'，'+dated(x.fear),'芝商所持仓 · 报告日期 '+(x.cme?.reportDate??none)+'　'+(x.cme?.value??none)+'。'+dated(x.cme))],
     ['record','战绩',count?'已判 '+count+' 次 · 对 '+pct(rec.score.selected.winRate):'还没有判完的',rec.score?.selected?.t||snapshot.generated,historyText(rec)],
     ['cost','我的买入价',buy.show,m.time,'<label>'+m.symbol+' 买入价（USDT）<input inputmode="decimal" autocomplete="off" aria-label="买入价" value="'+(buy.value>0?buy.value:'')+'"></label><p>只存这台设备，清空即删除。复制结论时不带买入价。</p>'],
     ['source','来源和时间',m.source??none,snapshot.generated,sourceText(snapshot,m)]
@@ -93,13 +102,18 @@ async function openChart(m,d){
     if(n===seq&&element.isConnected)release=await drawChart(element,m,d)
   }catch{element.textContent='图表没取到'}
 }
-function conclusion(m,layer){
+function conclusion(m,layer,list){
   const d=selected(m.book[layer])
-  if(!d?.ok||status(m,layer,Date.now()).reason)return '数据不够，不下结论'
-  return [m.symbol+' 永续 · '+layers[layer]+'层　'+jst(m.time)+' 日本时间',
-    '现价 '+priceText(m.price,m.symbol)+'　'+sideLabel(d.direction)+' '+pct(d.probability),
-    ...d.rows.flatMap((r,i)=>r.side?[arrow(r.side)+rowNames[i]+' '+number(r.price)+(r.end?' 至 '+number(r.end):'')+' '+(r.touched?'已碰到，等确认':pct(r.probability))]:[]),
-    (d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。',m.source+' · '+location.href].join('\n')
+  const who=m.symbol+' 永续 · '+layers[layer]+'层'
+  const line=(text,t=m.time)=>jst(t)+'　'+text
+  if(!d?.ok||status(m,layer,Date.now()).reason)return line(who+'　数据不够，不下结论')
+  return [line(who+'　日本时间'),line('现价 '+priceText(m.price,m.symbol)+'　'+m.source),
+    line(sideLabel(d.direction)+' '+pct(d.probability),d.at),
+    ...(firstTouchNote(d)?[line(firstTouchNote(d))]:[]),
+    ...d.rows.flatMap((r,i)=>r.side?[line(arrow(r.side)+rowNames[i]+' '+number(r.price)+(r.end?' 至 '+number(r.end):'')+' '+(r.touched?'已碰到，等确认':pct(r.probability)))]:[]),
+    line((d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。',d.at),
+    ...list.filter(([k])=>!['cost','k','source'].includes(k)).map(([,label,value,t])=>line(label+'　'+value,t||m.time)),
+    line(location.href)].join('\n')
 }
 export function more(root,snapshot,m,layer,old,live,now){
   const d=selected(m.book[layer])
@@ -145,19 +159,20 @@ export function more(root,snapshot,m,layer,old,live,now){
     }
   }
   if((root.market!==m||root.decision?.at!==d.at)&&root.querySelector('#more-k').open)openChart(m,d)
+  root.list=list
   root.market=m
   root.decision=d
   if(!root.querySelector('#copy')){
     const button=document.createElement('button')
     button.id='copy'
-    button.textContent='复制整页结论'
+    const caption='复制 '+m.symbol+' '+layers[layer]+'层结论'
+    button.textContent=caption
     button.onclick=async()=>{
-      const lines=list.filter(([key])=>!['cost','k','source'].includes(key)).map(([key,label])=>label+'　'+root.querySelector('#more-'+key+' .value').firstChild.textContent)
-      const result=[conclusion(root.market,layer),...lines].join('\n')
+      const result=conclusion(root.market,layer,root.list)
       try{
         await navigator.clipboard.writeText(result)
         button.textContent='已复制'
-        setTimeout(()=>{button.textContent='复制整页结论'},1700)
+        setTimeout(()=>{button.textContent=caption},1700)
       }catch{
         const box=document.createElement('textarea')
         box.readOnly=true

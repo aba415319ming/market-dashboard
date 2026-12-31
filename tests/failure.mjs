@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { browser, serve } from './chrome.mjs'
 import { candles } from '../site/feed.js'
 import { advance } from '../site/engine.js'
-import { H, M, jst, layers } from '../site/config.js'
+import { M, jst, layers, ALGORITHM_VERSION } from '../site/config.js'
+import { binance, binancePrice } from '../site/venues.js'
 
 const target=process.argv[2]
 const dir=process.env.PROOF
@@ -17,13 +18,13 @@ async function shot(call,name) {
 async function localConditions() {
   const now=Date.now()
   const bars=Object.fromEntries(await Promise.all(Object.keys(layers).map(async k=>[k,await candles('BTC',k,now)])))
-  const base={symbol:'BTC',price:bars['1h'].at(-1).c,time:now,source:'币安永续',bars,book:{},points:[],warnings:[],extras:{}}
+  const base={symbol:'BTC',...await binancePrice('BTC'),bars,book:{},points:[],warnings:[],extras:{}}
   advance(base,base)
   const cases=[
     ['正常',{},/判断作废/,9],
     ['加载中',{},/正在读取行情|正在连接/,0],
-    ['过期',{time:now-70_000},/上次/,9],
-    ['数据不够',{time:now-5*M},/数据不够，不下结论/,0],
+    ['过期',{time:now-70_000,stale:true},/上次/,9],
+    ['数据不够',{time:now-5*M,stale:true},/数据不够，不下结论/,0],
     ['价差异常',{spread:.006},/几家对不上/,0],
     ['脱锚',{usdt:{price:.98}},/USDT 偏离美元/,0],
     ['关键全断',{},/数据不够，不下结论/,0]
@@ -32,10 +33,13 @@ async function localConditions() {
     for (const [name,changes,expected,count] of cases) {
       const frozen=name==='加载中',empty=frozen||name==='关键全断'
       const candidate={...base,...changes}
-      const snapshot={generated:now,coins:{BTC:candidate,ETH:{...base,symbol:'ETH',book:{}}}}
+      const snapshot={algorithmVersion:ALGORITHM_VERSION,revision:'test',generated:now,
+        coins:{BTC:candidate,ETH:{symbol:'ETH',bars:{},book:{},points:[],time:0,price:null}}}
       const fallback=frozen?'new Promise(()=>{})':'Promise.reject(new Error("模拟断源"))'
+      const flat=JSON.stringify({t:Math.floor(base.time/M)*M,o:base.price,c:base.price,h:base.price,l:base.price,v:0,source:'测试分钟'})
+      const minuteHistory=name==='正常'?'async()=>['+flat+']':'candles'
       const server=await serve('site',{
-        '/feed.js':'export function stream(){};export const candles=()=>'+fallback+',usdt=candles,leverage=async()=>({})',
+        '/feed.js':'export function stream(){};export const candles=()=>'+fallback+',usdt=candles,leverage=async()=>({}),minuteHistory='+minuteHistory,
         '/latest.json':JSON.stringify(empty?{}:snapshot)
       })
       try {
@@ -66,7 +70,7 @@ async function coldOpen(url) {
       window.WebSocket=class extends WebSocket {
         constructor(...args) {
           super(...args)
-          if (!this.url.startsWith('wss://fstream.binance.com/market/stream')) return
+          if (!this.url.startsWith('${binance().streams([])}')) return
           this.addEventListener('message',e=>{
             const tick=JSON.parse(e.data).data
             if (tick?.e==='aggTrade') window.trades[tick.s]=tick
@@ -94,7 +98,7 @@ async function coldOpen(url) {
       await until('document.querySelectorAll(".level").length===9 && document.querySelector("#quote small").innerText.includes("币安")')
       const samples=await evaluate(`new Promise(resolve=>{
         const rows=[]
-        const socket=new WebSocket('wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}usdt@aggTrade')
+        const socket=new WebSocket('${binance(symbol).trade}')
         const timer=setTimeout(finish,10000)
         function finish(){clearTimeout(timer);socket.onmessage=null;socket.close();resolve(rows)}
         socket.onmessage=event=>{

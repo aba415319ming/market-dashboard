@@ -1,3 +1,4 @@
+export const ALGORITHM_VERSION = 2
 export const coins = {BTC:50, ETH:1}
 export const layers = {'1d':'大','4h':'中','1h':'小'}
 export const H=3600000, M=60000, D=24*H

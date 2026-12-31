@@ -1,22 +1,37 @@
-import { read, pools, borrowers } from './chain-index.mjs'
-import { mapLimit } from './markets.mjs'
+import { FIRST, pools } from './chain-index.mjs'
+import { mapLimit, request } from './markets.mjs'
+import { publicNode, dRPC, flashbots } from '../site/venues.js'
 
 const multicall = '0xca11bde05977b3631167028862be2a173976ca11'
-const hex = n => '0x' + n.toString(16)
 const word = x => x.toString(16).replace(/^0x/,'').padStart(64,'0')
 const splitWords = x => x?.slice(2).match(/[0-9a-f]{64}/gi)?.map(w => BigInt('0x'+w)) ?? []
 const addr = w => '0x' + word(w).slice(-40)
 const required = condition => { if (!condition) throw Error('Multicall3 返回不全') }
 
-export async function rpc(method, params = []) {
-  // Archive log fallback requires a provider supporting more than 100 blocks.
-  const nodes = ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org', 'https://rpc.flashbots.net']
-  for (const url of nodes) {
-    if (method === 'eth_getLogs' && url.includes('drpc')) continue
+// https://ethereum.org/en/developers/docs/apis/json-rpc/
+export async function rpc(method, params = [], budget) {
+  const [filter] = params
+  const logs = method==='eth_getLogs'
+  const first = logs ? Number(filter.fromBlock) : Number(filter)
+  const blocks = logs ? Number(filter.toBlock)-first+1 : 0
+  if (logs && (!Number.isSafeInteger(first) || first<FIRST || !Number.isSafeInteger(blocks) || blocks<1)) {
+    throw Error('超出允许读取的区块范围')
+  }
+  if (method==='eth_getBlockByNumber' && !['latest','finalized'].includes(filter) &&
+      !(Number.isSafeInteger(first) && first>=FIRST)) throw Error('超出允许读取的区块范围')
+  const body = JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+  const endpoints = logs && blocks<=100 ? [dRPC,publicNode,flashbots] : [publicNode,dRPC,flashbots]
+  for (const endpoint of endpoints) {
+    if (endpoint===dRPC && blocks>100) continue
+    budget?.throwIfAborted()
     try {
-      const response = await read(url, { jsonrpc: '2.0', id: 1, method, params }, 15000)
+      const timeout = AbortSignal.timeout(budget ? 3500 : 15000)
+      const response = await request(endpoint(), {
+        method:'POST',headers:{'Content-Type':'application/json'},body,
+        signal:budget ? AbortSignal.any([budget,timeout]) : timeout
+      })
       const {result} = await response.json()
-      if (result != null) return result
+      if (result!=null && (!logs||Array.isArray(result))) return result
     } catch { /* try the next free node */ }
   }
   throw Error('免费节点未返回 ' + method)
@@ -52,6 +67,7 @@ function decode(data, count) {
   })
 }
 
+// https://github.com/mds1/multicall3#usage
 async function batch(block, calls, size = 180) {
   const groups = Array.from({length:Math.ceil(calls.length/size)}, (_,i) => calls.slice(i*size,(i+1)*size))
   const chunks = await mapLimit(groups,3,async group => {
@@ -106,15 +122,26 @@ export function thresholds(reserve, mode, categories) {
   return member ? config : reserve
 }
 
-async function modes(block,pool,accounts) {
-  const ids = [...new Set(accounts.map(a=>a.mode).filter(Boolean))]
-  const results = await batch(block,ids.flatMap(id=>[
-    [pool,'0x6c6f6ae1'+word(id)], [pool,'0xb0771dba'+word(id)]
+// https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/interfaces/IPool.sol
+async function aaveModes(block,ids) {
+  // getEModeCategoryCollateralConfig and getEModeCategoryCollateralBitmap.
+  const rows=await batch(block,ids.flatMap(id=>[
+    [pools.Aave,'0xb286f467'+word(id)],[pools.Aave,'0xb0771dba'+word(id)]
   ]))
   return new Map(ids.map((id,i)=>{
-    const [data,mask] = results.slice(2*i,2*i+2)
-    required(data?.length>3 && (pool===pools.Spark || mask?.length))
-    return [id,{ lt:Number(data[2])/1e4, reward:Number(data[3])/1e4, bitmap:mask?.[0] }]
+    const data=rows[i*2], mask=rows[i*2+1]
+    required(data?.length===3 && mask?.length)
+    return [id,{lt:Number(data[1])/1e4,reward:Number(data[2])/1e4,bitmap:mask[0]}]
+  }))
+}
+
+// https://github.com/sparkdotfi/sparklend-v1-core/blob/master/contracts/interfaces/IPool.sol
+async function sparkModes(block,ids) {
+  const rows=await batch(block,ids.map(id=>[pools.Spark,'0x6c6f6ae1'+word(id)]))
+  return new Map(ids.map((id,i)=>{
+    const data=rows[i]
+    required(data?.length>3)
+    return [id,{lt:Number(data[2])/1e4,reward:Number(data[3])/1e4}]
   }))
 }
 
@@ -140,7 +167,8 @@ async function accountsAt(block,pool,users) {
 }
 
 async function positions(block,pool,accounts,assets) {
-  const categories = await modes(block,pool,accounts)
+  const ids=[...new Set(accounts.map(a=>a.mode).filter(Boolean))]
+  const categories = await (pool===pools.Aave?aaveModes:sparkModes)(block,ids)
   const requests = []
   for (const a of accounts) {
     a.parts = []
@@ -206,15 +234,16 @@ async function poolSnapshot(name,users,block,prices) {
   const points = results.flatMap(r=>r.points)
   return {
     name,total:users.length,checked:users.length-(accounts.length-results.length),count:results.length,
+    loopCount:results.filter(r=>r.loopUSD>0).length,
     activeUSD:results.reduce((s,r)=>s+r.activeUSD,0),loopUSD:results.reduce((s,r)=>s+r.loopUSD,0),points
   }
 }
 
-export async function lending(previous,prices) {
-  const current = Number(await rpc('eth_blockNumber'))
-  const index = await borrowers(previous, current-100, rpc)
-  const block = hex(Number(await rpc('eth_blockNumber'))-2)
-  const at = Number((await rpc('eth_getBlockByNumber',[block,false])).timestamp)*1000
+export async function lending(index,prices) {
+  if(!index)return null
+  const {number:block,timestamp}=await rpc('eth_getBlockByNumber',['latest',false])
+  const at=Number(timestamp)*1000
+  if (!(Number(block)>=index.last && Number.isSafeInteger(at) && at>=index.since)) throw Error('节点落后')
   const reports = []
   for (const name of Object.keys(pools)) {
     try { reports.push(await poolSnapshot(name,index[name],block,prices)) }
