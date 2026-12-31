@@ -19,8 +19,8 @@ function state() {
   advance(m,m)
   return m
 }
-function mockNetwork(t, fn=()=>null) {
-  t.mock.method(Date,'now',()=>now)
+function mockNetwork(t, fn=()=>null, clock=now) {
+  t.mock.method(Date,'now',()=>clock)
   t.mock.method(globalThis,'WebSocket',class {
     constructor(){throw Error('推送断开')}
   })
@@ -93,7 +93,10 @@ test('币安近期价格与 K 线都不可用，取 OKX 并按最后共同小时
   const hs=samples(32*24+6,H,end-2*H)
   const p={bars:{'1h':hs}}
   const {BTC:m}=await collectMarkets({now,from:now-H,previous:{BTC:p,ETH:p}})
-  assert.equal(m.source,'现在是 OKX 合约价')
+  assert.equal(m.source,'OKX 换算 1 分钟收盘')
+  assert.equal(m.price,m.bars['1m'].at(-1).c)
+  assert.equal(m.time,m.bars['1m'].at(-1).t+M)
+  assert.notEqual(m.price,50001)
   assert.equal(m.bars['1m'].length,60)
   assert.equal(m.bars['1m'][0].source,'OKX 换算')
   assert.ok(Math.abs(m.bars['1m'][0].c-hs.at(-1).c)<1e-7)
@@ -101,6 +104,22 @@ test('币安近期价格与 K 线都不可用，取 OKX 并按最后共同小时
   assert.equal(m.anchor,hs.at(-1).t)
   assert.equal(conversion(hs,hs.slice(-167)),null)
   assert.equal(aggregate(hs.slice(1,4),4*H).length,0)
+})
+
+test('采集跨过两分钟时，按最后成交时间补齐新闭合的分钟', async t=>{
+  const live=now+2*M+4_000
+  mockNetwork(t,url=>{
+    if (url.hostname!=='fapi.binance.com')return
+    const params=url.searchParams
+    if (url.pathname.endsWith('/price'))return {price:'50123.4',symbol:params.get('symbol'),time:live}
+    if (params.get('interval')!=='1m')return
+    const until=+params.get('endTime')+1
+    return samples((until-params.get('startTime'))/M,M,until).map(b=>[b.t,b.o,b.h,b.l,b.c,1,0,b.v])
+  },live)
+  const {BTC:m}=await collectMarkets({now,from:now-H})
+  assert.equal(m.time,live)
+  assert.equal(m.bars['1m'].length,62)
+  assert.equal(m.bars['1m'].at(-1).t+M,now+2*M)
 })
 
 test('关键接口全断只留旧价原时间，过 5 分钟不再给方向',async t=>{

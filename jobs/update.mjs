@@ -1,7 +1,7 @@
 import {mkdir,readFile,writeFile,cp} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {createHash} from 'node:crypto'
-import {collectMarkets} from './markets.mjs'
+import {collectMarkets,refreshMarkets} from './markets.mjs'
 import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
 import {markdown} from './report.mjs'
@@ -37,6 +37,7 @@ const cursors=Object.values(state.checkpoints??{}).map(x=>x?.cursor).filter(Numb
 const from=Math.min(...cursors,now-2*H)
 const markets=await collectMarkets({now,previous:previous.coins,from})
 const chain=await getChain(markets)
+if(Date.now()-Math.min(...Object.keys(coins).map(s=>markets[s].time??0))>=M)await refreshMarkets(markets)
 const generated=Date.now()
 const size=Number(process.env.SIZE_KIB)||null
 const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size})

@@ -11,6 +11,7 @@ const history=icon('M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2')
 export const logo=s=>s==='ETH'?'<span class="coin eth"><svg width="12" height="17" viewBox="0 0 20 32" fill="white"><path d="M10 0 0 16l10 5 10-5zM0 18l10 14 10-14-10 6z"/></svg></span>':'<span class="coin">₿</span>'
 export const tabs=symbol=>Object.keys(coins).map(s=>'<button data-coin="'+s+'" aria-pressed="'+(s===symbol)+'">'+logo(s)+s+'</button>').join('')
 export function quote(m,now,offline){
+  if(!m.time||!m.price)return '<strong>—</strong><small>币安永续 · 没取到</small>'
   const old=now-m.time>=60_000
   const from=m.source?.includes('OKX')?'现在是 OKX 合约价':'币安永续'
   return '<strong>'+priceText(m.price,m.symbol)+'</strong><small class="'+(old?'warn':'')+'">'+(offline?'离线 · ':old?'上次 ':'')+from+' · '+time(m.time)+'</small>'

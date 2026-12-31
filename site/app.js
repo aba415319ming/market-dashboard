@@ -1,4 +1,5 @@
-import {coins,H,M,D,span} from './config.js'
+import {coins,H,M,span} from './config.js'
+import {more} from './details.js'
 import {advance} from './engine.js'
 import {tabs,quote,forecast} from './view.js'
 import {stream,usdt,candles,leverage} from './feed.js'
@@ -17,6 +18,7 @@ function render(){
   dirty=false
   const now=Date.now(),m=current()
   const offline=!navigator.onLine
+  if(m.book?.['4h']?.a && now-m.ratioTime>=8*H)m.book['4h'].a=null
   const values={coins:tabs(symbol),quote:quote(m,now,offline),forecast:forecast(m,layer,open,now,loading,offline)}
   for(const [id,value] of Object.entries(values)){
     const node=$(id)
@@ -26,6 +28,7 @@ function render(){
     node.__html=value
     if(focus)for(const name of ['layer','open','coin'])if(focus[name])node.querySelector('[data-'+name+'="'+focus[name]+'"]')?.focus({preventScroll:true})
   }
+  more($('more'),snapshot,m,layer,prior?.[symbol],display[symbol],now)
   if(m.price&&now-lastSaved>10000)persist()
 }
 function schedule(){
@@ -117,6 +120,7 @@ async function extras(){
 }
 function start(){
   render()
+  if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}))
   stream(quoteTick,(s,tick)=>{references[s]=tick;compare(s);schedule()},minute)
   getSnapshot()
   refreshBars()
