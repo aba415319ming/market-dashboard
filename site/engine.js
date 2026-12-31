@@ -43,7 +43,7 @@ export function advance(state,btc,opts={}) {
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0
-    update(state,btc,layer,{high,low,confirm:closed?state.price:null,web:opts.web})
+    update(state,btc,layer,{high,low,confirm:closed?(opts.minuteClose??state.price):null,web:opts.web})
   }
 }
 export function reasons(d,m){

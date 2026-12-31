@@ -31,11 +31,11 @@ export async function browser(run) {
   let socket
   try{
     let port
-    for(let i=0;!port && i<100;i++){
+    for(let i=0;!port && i<350 && app.exitCode===null;i++){
       await wait(100)
       port=(await readFile(join(dir,'DevToolsActivePort'),'utf8').catch(()=>'' )).split('\n')[0]
     }
-    if(!port)throw Error('Chrome 启动失败')
+    if(!port)throw Error('Chrome 启动失败，'+(app.exitCode===null?'等待 35 秒超时':'退出码 '+app.exitCode))
     const target=(await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(v=>v.type==='page')
     socket=new WebSocket(target.webSocketDebuggerUrl)
     await once(socket,'open')

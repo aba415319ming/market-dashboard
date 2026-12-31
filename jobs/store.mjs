@@ -37,7 +37,7 @@ try{
   }else{
     const data=parent('data')
     const md=readFileSync(root+'/site/latest.md','utf8')
-    const lines=readFileSync(root+'/rows','utf8').trim().split('\n')
+    const lines=readFileSync(root+'/rows','utf8').trim().split('\n').filter(Boolean)
     const files={}
     for(const line of lines){
       const row=JSON.parse(line)
@@ -50,7 +50,7 @@ try{
     for(const [f,text] of Object.entries(files)){
       if(existing.includes(f))assert.ok(text.startsWith(read(f)))
     }
-    const a=commit('log',files,log),b=commit('data',{'latest.md':md})
+    const a=lines.length?commit('log',files,log):log,b=commit('data',{'latest.md':md})
     git(['push','--atomic','--force-with-lease=refs/heads/data:'+data,'origin',a+':refs/heads/log',b+':refs/heads/data'])
     const folder=root+'/log'
     mkdirSync(folder,{recursive:true})

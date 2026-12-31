@@ -7,6 +7,12 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#10151c">
   <title>行情仪表盘</title>
+  <link rel="preconnect" href="https://fapi.binance.com" crossorigin>
+  <link rel="preconnect" href="https://fstream.binance.com" crossorigin>
+  <script>
+    // Start the snapshot while the shared rules load.
+    window.firstMarketData = fetch('latest.json',{cache:'no-cache',signal:AbortSignal.timeout(6500)}).catch(()=>null)
+  </script>
   <link rel="manifest" href="app.webmanifest">
   <link rel="icon" href="market.svg">
   <link rel="stylesheet" href="style.css">

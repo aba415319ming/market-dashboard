@@ -12,7 +12,7 @@ for(const [name,text] of Object.entries(body)){
   content.add(text)
   if(name.endsWith('.yml'))for(const [,action] of text.matchAll(/uses:\s*(\S+)/g))assert.match(action,/@[\da-f]{40}$/)
   if(name.endsWith('.js')||name.endsWith('.mjs'))execFileSync(process.execPath,['--check',name])
-  if(name.startsWith('site/')&&!/index.html|LICENSE.txt/.test(name))
+  if(/^(site|jobs)\//.test(name)&&!/(index.html|LICENSE.txt)/.test(name))
     assert.ok(Object.entries(body).some(([p,v])=>name!==p&&v.includes(basename(name))),'未被使用 '+name)
 }
 assert.doesNotMatch(body['site/rules.js'],/Date\.|new Date|Math\.random|fetch\(|WebSocket/)
