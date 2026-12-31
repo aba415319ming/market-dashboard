@@ -14,7 +14,7 @@ try{
     }
     // Keep the user's system clipboard intact. Capture only what the UI would send to it.
     await call('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(navigator,"clipboard",{value:{async writeText(t){window.copyOutput=t}}})'})
-    await call('Page.addScriptToEvaluateOnNewDocument',{source:'if(!navigator.serviceWorker.controller)caches.open("market-shell-1")'})
+    await call('Page.addScriptToEvaluateOnNewDocument',{source:'if(!navigator.serviceWorker.controller)caches.open("market-shell-2")'})
     await call('Page.navigate',{url})
     await until('document.querySelectorAll("#more details").length===13',20000)
     await wait(1600)
@@ -42,7 +42,7 @@ try{
     await until('navigator.serviceWorker.controller!=null',20000)
     const shells=await evaluate('caches.keys().then(keys=>keys.filter(k=>k.startsWith("market-shell-")))')
     assert.equal(shells.length,1)
-    assert.notEqual(shells[0],'market-shell-1')
+    assert.equal(shells[0],'market-shell-3')
     console.log('旧缓存清除，只保留',shells[0])
     await call('Network.enable')
     await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:-1,uploadThroughput:-1})

@@ -1,4 +1,4 @@
-import {coins,time,number,priceText,pct,duration,routeNames,rowNames,sideLabel,layers} from './config.js'
+import {coins,time,jst,number,priceText,pct,duration,routeNames,rowNames,sideLabel,layers} from './config.js'
 import {selected,status,reasons,firstTouchNote} from './engine.js'
 export const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 export const color=d=>d>0?'up':d<0?'down':''
@@ -29,22 +29,46 @@ function directionDetail(d){
     [['支持',good],['反对',bad]].map(([name,arr])=>'<p><b>'+name+'</b>　'+(arr.length?arr.map(esc).join('<br>'):'暂无可用数据')+'</p>').join('')+
     '<p>版本'+(d.version==='A'?'甲，势头加多空人数':'乙，只看价格势头')+'。强平和清算只用来选价位。</p>'
 }
+export const closeToChance=r=>!!r.side&&Number.isFinite(r.probability)&&Number.isFinite(r.neutral)&&Math.abs(r.probability-r.neutral)<.03-1e-12
+export const rangeText=r=>r.near?number(r.near)+'–'+number(r.end):''
+export const switchText=r=>r.switched?time(r.switched.time)+' 从 '+number(r.switched.from)+' 换成 '+number(r.switched.to):''
+export function movementText(d) {
+  if(!d.movement)return ''
+  return time(d.movement.time)+' 未换档，'+(d.movement.repriced?'方向或波动重算':'现价变动')
+}
+export function phaseText(d) {
+  const p=d.phase,up=p.side>0
+  return (up?'涨':'跌')+'段从 '+jst(p.start)+' 的 '+priceText(p.origin,d.symbol)+' 开始，'+(up?'最高':'最低')+'到 '+priceText(p.extreme,d.symbol)+'。'+
+    (up?'跌破':'涨破')+'掉头价 '+priceText(p.turn,d.symbol)+'，才算这一段'+(up?'涨':'跌')+'完。碰到就换段。'
+}
 function explain(d,r,i,m){
   if(!r.side)return esc(m.source)+' · '+time(m.time)+'。现价每次变化，重新计算距离、概率和时间。'
+  if(r.step===4){
+    const active=d.phase.side===r.side
+    return '<p>'+phaseText(d)+'</p><p>'+(active?'这一段再创'+(r.side>0?'新高':'新低'):'先掉头，再估计下一段停在哪')+
+      '。概率指'+(active?'先刷新本段极值':'先掉头')+'的机会。大字是中间价，小字是 75% 到 25% 的价位范围，未必在第三步之外。用时按到中间价估算。</p>'
+  }
   const opposite=d.rows[r.side>0?5:3],next=d.rows[i-r.side]
   const parts=[]
   if(r.step===1&&r.side!==d.direction&&r.probability>.5)
-    parts.push('这一格近，所以先碰到的可能大；方向比的是上下同样远的两点。')
-  if(r.end)parts.push('从第三步向外延伸 0.86 到 4.16 倍波动。概率按区间近端计算，时间是到达近端所需时间的中位数。')
-  else{
-    parts.push(esc(r.source)+'。强平 '+money(r.amounts.estimate)+' 美元，按假设杠杆估的，只用来选价位。大户 '+money(r.amounts.whale)+' 美元，借贷 '+money(r.amounts.loan)+' 美元。')
-    parts.push('冲破看 '+number(next.price)+'，冲不破看另一边第一步 '+number(opposite.price)+'。')
-  }
-  if(r.end)parts.push('越过区间外沿要重算，没冲破看 '+number(opposite.price)+'。')
+    parts.push('这一格近，所以先碰到的可能大。方向比的是上下同样远的两点。')
+  parts.push('只看远近时去掉方向影响。两者相差不到 3 个百分点，标为「和瞎猜一样」。')
+  if(r.switched)parts.push(switchText(r)+'。')
+  if(r.step===1&&d.movement)parts.push(movementText(d)+'。')
+  if(opposite.switched)parts.push('另一边第一步在 '+switchText(opposite)+'。')
+  parts.push(esc(r.source)+'。强平 '+money(r.amounts.estimate)+' 美元，按假设杠杆估的，只用来选价位。大户 '+money(r.amounts.whale)+' 美元，借贷 '+money(r.amounts.loan)+' 美元。')
+  parts.push((r.step<3?'冲破看 '+number(next.price):'冲破后重算下一档')+'，冲不破看另一边第一步 '+number(opposite.price)+'。')
   parts.push('限 '+duration(30,d.layer)+'，先到这里，且没先到另一边第一步。')
   return parts.map(p=>'<p>'+p+'</p>').join('')
 }
-export const honesty='<p>下面是原始回测说明，未计入上线后的战绩。2020 年至 2026 年 12 月，币安永续小时线、两套程序，BTC 和 ETH 合计，均剔除两段考试时间。</p><p>只看价格时，小层 3,700 至 5,000 次，对 52% 至 53%，只比瞎猜好一点。中层 1,060 至 1,270 次，对 57% 至 59%，2023 年以后约 56%。大层 150 至 180 次，对 57% 至 60%，次数太少，看不出真假。权重是看着这段历史定的，以后的实绩才算数。</p><p>2021 年 12 月起，中层加多空人数与只看价格分不出高下，720 次对 58.2%，729 次对 57.7%。强平较厚的一边先到占 50%。</p><p>版本 2 另用币安永续分钟线复算。日本时间 2026-09-01 09:00 至 2026-12-30 09:00 前，BTC 和 ETH 三层合计。按上下各两倍波动的同一批目标，一直看多对了 148/361 次（41.00%）。</p><p>触到六步中估算强平最厚的一档后，从下一分钟比较顺向和反向各半倍波动，继续走的有 84/151 次（55.63%）。不计同分钟两边都到或未判完的样本。</p>'
+export const honesty=[
+  '历史回放不计入上线战绩。日本时间 2020-01-01 09:00 至 2026-12-31 09:00 前，跳过两段保留期。BTC 和 ETH 合计，乙版按本层收盘判断，先走完上下两倍波动的一边结算，同小时两边都到用分钟线分先后。',
+  '每次按目标价成交，双边共扣 32 基点和持有期间的资金费。早期缺结算标记价时按币安同一合约 8 小时标记线的开盘价估计。100 基点等于 1%。',
+  '小层 3,719 次，对 53.13%，每次净 −20.49 基点。只看远近，不够付手续费。',
+  '中层 1,061 次，对 57.78%，每次净 +57.94 基点。大层 151 次，对 58.28%，每次净 +257.82 基点。',
+  '2023-01-06 09:00 至 2025-06-28 09:00 前，三层都亏。每次净收益小层 −24.25、中层 −4.57、大层 −71.81 基点。权重参考了这段历史，回放不能代替后续实绩。',
+  '另用第 3 版逐分钟复算。2026-09-01 09:00 至 2026-12-30 09:00 前，两币三层合计，一直看多对了 147/357 次（41.18%）。触到六步中估算强平最厚的一档后，从下一分钟比较顺向和反向各半倍波动，继续走的有 51/116 次（43.97%）。不计同分钟两边都到或未判完的样本。'
+].map(line=>'<p>'+line+'</p>').join('')
 export function historyText(record){
   const score=record?.score?.selected
   return '<p>归档确认 '+(score?.count||0)+' 次，对 '+(score?.wins||0)+' 次，判不出 '+(score?.unresolved||0)+' 次。未归档的记「暂」，不计入正确率。</p><p>偏上持有、偏下空仓 '+pct(score?.returnRate,2,true)+'，一直持有 '+pct(score?.holdRate,2,true)+'。每次换手扣 0.1%。</p>'+
@@ -78,15 +102,17 @@ export function forecast(m,layer,open,now,loading=false,offline=false) {
   flags.push(...health.warnings)
   let html='<div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+arrow(d.direction)+' '+sideLabel(d.direction)+' '+pct(d.probability)+'</span><small>'+time(d.at)+' 算</small></button>'+nav+'</div>'+
     '<div class="note'+(flags.join(" ").length>27?" long":"")+'">'+flags.map(f=>'<span>'+f+'</span>').join('')+'</div>'+detail('direction',()=>directionDetail(d))+
-    '<div class="grid labels"><span>阶段</span><span>价位</span><span>距现价</span><span>概率</span><span>大约多久</span></div>'
+    '<div class="grid labels"><span>阶段</span><span>价位</span><span>距现价</span><span>概率 / 只看远近</span><span>大约多久</span></div>'
   html+=d.rows.map((r,i)=>{
     const k='row'+i
+    const note=switchText(r)||(i===4&&movementText(d))
     const price=r.side?number(r.price):priceText(r.price,m.symbol)
-    return '<button class="grid level '+(r.end?'edge':r.side?'':'current')+'"'+disclosure(k)+'>'+
+    return '<button class="grid level '+(r.end?'edge':r.side?'':'current')+(note?' changed':'')+'"'+disclosure(k)+'>'+
       '<span class="name '+color(r.side)+'"><i>'+arrow(r.side)+'</i>'+rowNames[i]+'</span>'+
-      '<span class="price">'+price+(r.end?'<small>至 '+number(r.end)+'</small>':'')+'</span>'+
+      '<span class="price">'+price+(r.near?'<small>'+rangeText(r)+'</small>':'')+'</span>'+
       '<span class="'+color(r.side)+'">'+pct(r.change,r.side?1:0,true)+'</span>'+
-      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+pct(r.probability)+'</b><span class="eta">'+(r.side?duration(r.units,layer):'现在')+'</span>')+'</button>'+detail(k,()=>explain(d,r,i,m))
+      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+pct(r.probability)+'<small class="neutral"> / '+pct(r.neutral)+'</small>'+(closeToChance(r)?'<small>和瞎猜一样</small>':'')+'</b><span class="eta">'+(r.side?duration(r.units,layer):'现在')+'</span>')+
+      (note?'<small class="switch">'+note+'</small>':'')+'</button>'+detail(k,()=>explain(d,r,i,m))
   }).join('')
   html+='<button class="line"'+disclosure('invalid')+'>'+shield+'<span>'+(d.direction>0?'跌破':'涨破')+' <b class="'+color(-d.direction)+'">'+number(d.invalid)+'</b>，这次判断作废</span>'+chevron+'</button>'+
     detail('invalid',()=>'<p>最初离现价两倍波动，每根 K 线收盘时只往现价收。碰到就重算，新方向可能和原来一样。</p>')+
