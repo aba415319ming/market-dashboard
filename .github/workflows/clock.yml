@@ -1,0 +1,37 @@
+name: 每小时唤醒
+on:
+  workflow_dispatch:
+    inputs:
+      at:
+        description: 下次整点后第七分钟的 Unix 秒数，首次启动留空
+        type: string
+        required: false
+permissions:
+  actions: write
+concurrency:
+  group: hourly-timer
+  cancel-in-progress: false
+jobs:
+  tick:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    # 环境等待期间没有 runner。只保留一个等待中的时钟，和采集、发布分开。
+    environment: ${{ inputs.at && 'hourly-wait' || 'hourly-start' }}
+    steps:
+      - name: 对齐第七分钟，先预约下一次再触发本次核对
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.at }}
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          if [[ -z "$TARGET" ]]; then TARGET=$(( now/3600*3600 + 420 )); fi
+          [[ "$TARGET" =~ ^[0-9]{10}$ ]]
+          delay=$(( TARGET-now ))
+          # 环境等待规则若被删除则中止，避免无延迟的重复触发。
+          if (( delay>360 )); then exit 1; fi
+          if (( delay>0 )); then sleep "$delay"; fi
+          next=$(( $(date +%s)/3600*3600 + 4020 ))
+          gh workflow run clock.yml --repo "$GITHUB_REPOSITORY" --ref main -f at="$next"
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f hourly=true
