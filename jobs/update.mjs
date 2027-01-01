@@ -2,6 +2,8 @@ import {mkdir,writeFile,cp} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {ruleFingerprint} from './fingerprint.mjs'
 import {collectMarkets,refreshMarkets} from './markets.mjs'
+import {collectBackground} from './background.mjs'
+import {loadDepth} from '../site/interest.js'
 import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
 import {markdown} from './report.mjs'
@@ -40,9 +42,14 @@ function getChain(input){
 }
 const cursors=Object.values(state.checkpoints??{}).map(x=>x?.cursor).filter(Number.isFinite)
 const from=Math.min(...cursors,now-2*H)
-const markets=await collectMarkets({now,previous:previous.coins,from})
+const [markets,background]=await Promise.all([collectMarkets({now,previous:previous.coins,from}),collectBackground(now)])
+for(const [s,m] of Object.entries(markets))m.extras.background=background[s]
 const chain=await getChain(markets)
-if(Date.now()-Math.min(...Object.keys(coins).map(s=>markets[s].time??0))>=M)await refreshMarkets(markets)
+const needRefresh=Object.entries(markets).some(([s,m])=>!m.time||Date.now()-m.time>=M||
+  Math.floor(Date.now()/H)!==Math.floor(m.time/H)||[chain[s]?.whales,chain[s]?.loans].some(r=>r?.at>m.time))
+if(needRefresh)await Promise.all([refreshMarkets(markets),...Object.values(markets).map(async m=>{
+  m.depth=await loadDepth(m.symbol)??m.depth
+})])
 const generated=Date.now()
 const size=Number(process.env.SIZE_KIB)||null
 const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size,revision:process.env.GITHUB_SHA})

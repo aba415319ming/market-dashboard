@@ -78,10 +78,15 @@ test('单独迁移提交复用旧 blob，再分 UTC 年份追加。重跑按五�
 test('说明中的胜率示例可直接执行，跳过旧版、暂记与同分钟两边都到的记录',t=>{
   const first={symbol:'BTC',layer:'4h',t:midnight-H,event:'tick',result:{t:1,end:2,hit:1}}
   const db=sandbox(t,{[day]:line(first)})
-  const rows=[1,null,0,1].map((hit,n)=>({...first,status:'已确认',algorithmVersion:3,t:midnight+n*H,result:{t:n,end:n+1,hit}}))
-  db.publish([...rows,{...rows[0],status:'暂',result:{t:5,end:6,hit:0}}])
+  const rows=[1,null,0,1].map((hit,n)=>({...first,status:'已确认',algorithmVersion:4,t:midnight+n*H,
+    result:{t:n,end:n+1,hit,direction:n===2?-1:1,probabilityUp:n===2?.4:.6}}))
+  db.publish([...rows,{...rows[0],status:'暂',result:{t:5,end:6,hit:0}},
+    {...rows[0],t:midnight+5*H},{...rows[0],algorithmVersion:3,t:midnight+6*H,result:{t:6,end:7,hit:0}}])
   writeFileSync(join(db.output,'README.md'),db.read('README.md'))
-  assert.equal(db.example().match(/66\.67%/g)?.length,2)
+  const result=db.example()
+  assert.equal(result.match(/66\.67%/g)?.length,2)
+  assert.equal(result.match(/60\.00%/g)?.length,2)
+  assert.equal(result.match(/6\.67 个百分点/g)?.length,2)
 })
 
 test('跨年读取末尾两天，双币三层连续 24 小时逐根核对',t=>{

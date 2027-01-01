@@ -6,7 +6,7 @@ const keys=Object.keys(layers)
 const floor=t=>Math.floor(t/M)*M
 
 function checkpoint(m){
-  const keep=['symbol','price','time','source','book','points','whales','loans','r','ratioSource','ratioTime','oiTime','oiChange','funding','cursor','spike']
+  const keep=['symbol','price','time','source','book','points','whales','loans','r','ratioSource','ratioTime','oiTime','oiReady','oiSource','oiChange','funding','cursor','spike']
   return Object.fromEntries(keep.map(k=>[k,m[k]]))
 }
 function delta(m,d,hash){
@@ -26,7 +26,9 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     const versions=structuredClone(old?.versions??{})
     if(reset)versions[previous.algorithmVersion??1]=Object.fromEntries(keys.map(k=>{
       const score=old.book?.[k]?.score?.selected
-      return [k,{count:score?.count??0,wins:score?.wins??0,until:old.time}]
+      return [k,{count:score?.count??0,wins:score?.wins??0,until:old.time,
+        probabilitySum:score?.probabilitySum,probabilityCount:score?.probabilityCount,
+        rows:score?.rows?.map(({count,hits,probabilitySum})=>({count,hits,probabilitySum}))}]
     }))
     const saved=reset?[]:state.saved?.[symbol]??[]
     const {oi,bars,...meta}=market, warnings=[...(market.warnings??[])]
@@ -76,10 +78,10 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     const onchain=chain[symbol]??{}
     const m=snapshot.coins[symbol]={...meta,symbol,versions,snapshotAt:generated,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
       cursor,gap,spike:base?.spike,whales:onchain.whales??null,loans:onchain.loans??null,flows:onchain.flows??null,
-      points:estimateLiquidations(oi).concat(onchain.points??[])}
+      points:(market.oiReady===false?[]:estimateLiquidations(oi)).concat(onchain.points??[])}
     const since={estimate:Math.floor(end/H)*H,whale:m.whales?.at,loan:m.loans?.at}
     for(const kind of Object.keys(since)){
-      if(old&&(kind==='estimate'?old.oiTime===m.oiTime:m[kind+'s']&&m[kind+'s'].at===old[kind+'s']?.at)){
+      if(old&&(kind==='estimate'?old.oiTime===m.oiTime&&old.oiReady===m.oiReady:m[kind+'s']&&m[kind+'s'].at===old[kind+'s']?.at)){
         m.points=m.points.filter(p=>p.kind!==kind).concat(base.points.filter(p=>p.kind===kind))
       }else{
         const rows=bars['1m'].filter(b=>b.t>=since[kind])
@@ -107,8 +109,8 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     next.checkpoints[symbol]=fixed&&checkpoint(fixed)
     next.saved[symbol]=saved.filter(item=>item.t>(fixed?.cursor??0))
     const sample={t:generated,meta:{r:m.r,ratioTime:m.ratioTime,ratioSource:m.ratioSource,whales:m.whales,loans:m.loans,
-      oiTime:m.oiTime,oiChange:m.oiChange,funding:m.funding}}
-    if(!old||m.oiTime!==old.oiTime)sample.estimates=m.points.filter(p=>p.kind==='estimate')
+      oiTime:m.oiTime,oiReady:m.oiReady,oiSource:m.oiSource,oiChange:m.oiChange,funding:m.funding}}
+    if(!old||m.oiTime!==old.oiTime||m.oiReady!==old.oiReady)sample.estimates=m.points.filter(p=>p.kind==='estimate')
     if(!old||m.whales?.at!==old.whales?.at||m.loans?.at!==old.loans?.at)sample.points=m.points.filter(p=>p.kind!=='estimate')
     if(sample.t>(fixed?.cursor??0)&&!next.saved[symbol].some(item=>item.t===sample.t))next.saved[symbol].push(sample)
   }

@@ -15,7 +15,7 @@ try{
     await call('Page.navigate',{url:live||local.url})
     await until('document.title==="行情仪表盘" && !!document.querySelector("[data-coin]")')
     await shot('loading')
-    await until('document.querySelectorAll(".level").length===9 || document.querySelector(".empty")?.innerText.includes("数据不够")',20000)
+    await until('document.querySelectorAll(".level").length===6 || document.querySelector(".empty")?.innerText.includes("数据不够")',20000)
     await wait(800)
     console.log(await evaluate('document.querySelector("main").innerText.slice(0,470)'))
     await shot('first')
@@ -48,7 +48,7 @@ try{
         const stats=await evaluate(`({
           rows:document.querySelectorAll('.level').length,
           width:document.documentElement.scrollWidth,
-          bottom:document.querySelector('#forecast').getBoundingClientRect().bottom,
+          bottom:document.querySelector('#overview').getBoundingClientRect().bottom,
           min:Math.min(...Array.from(document.querySelectorAll('button')).map(e=>Math.min(e.offsetHeight,e.offsetWidth))),
           layer:document.querySelector('#layers [aria-pressed=true]')?.dataset.layer,
           signal:document.querySelector('#direction')?.textContent,
@@ -56,7 +56,7 @@ try{
         })`)
         console.log(coin,key,stats)
         await shot(coin+'-'+key)
-        assert.equal(stats.rows,9)
+        assert.equal(stats.rows,6)
         assert.equal(stats.layer,key)
         assert.ok(stats.bottom<=664&&stats.width===390&&stats.min>=44)
       }

@@ -142,7 +142,10 @@ function compare(v,r,period,a,b,moves){
 function observe(v,m,i,time){
   const state=v.states[m.symbol]??={symbol:m.symbol,bars:m.bars,book:{},price:m.bars['1h'].at(-1).c}
   state.time=time
-  if(time%H===0)state.points=m.points
+  if(time%H===0){
+    state.points=m.points
+    state.oiTime=m.oi.findLast(x=>x.t+H<=time)?.t+H
+  }
   const minute=i<0?null:v.engine.triggerBar(state,m.minutes[i])
   if(minute)state.price=minute.c
   v.engine.advance(state,v.states.BTC,{high:minute?.h,low:minute?.l,minuteEnd:time,minuteClose:state.price})

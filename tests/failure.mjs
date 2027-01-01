@@ -21,9 +21,9 @@ async function localConditions() {
   const base={symbol:'BTC',...await binancePrice('BTC'),bars,book:{},points:[],warnings:[],extras:{}}
   advance(base,base)
   const cases=[
-    ['正常',{},/判断作废/,9],
+    ['正常',{},/判断作废|没有方向判断/,6],
     ['加载中',{},/正在读取行情|正在连接/,0],
-    ['过期',{time:now-70_000,stale:true},/上次/,9],
+    ['过期',{time:now-70_000,stale:true},/上次/,6],
     ['数据不够',{time:now-5*M,stale:true},/数据不够，不下结论/,0],
     ['价差异常',{spread:.006},/几家对不上/,0],
     ['脱锚',{usdt:{price:.98}},/USDT 偏离美元/,0],
@@ -39,6 +39,7 @@ async function localConditions() {
       const flat=JSON.stringify({t:Math.floor(base.time/M)*M,o:base.price,c:base.price,h:base.price,l:base.price,v:0,source:'测试分钟'})
       const minuteHistory=name==='正常'?'async()=>['+flat+']':'candles'
       const server=await serve('site',{
+        '/interest.js':'export const loadInterest=async()=>null,loadDepth=async()=>null;',
         '/feed.js':'export function stream(){};export const candles=()=>'+fallback+',usdt=candles,leverage=async()=>({}),minuteHistory='+minuteHistory,
         '/latest.json':JSON.stringify(empty?{}:snapshot)
       })
@@ -47,7 +48,7 @@ async function localConditions() {
         await until('location.origin==='+JSON.stringify(server.url.slice(0,-1))+'&& document.readyState==="complete"')
         await until(expected.toString()+'.test(document.body.innerText)')
         await wait(100)
-        const screen=await evaluate('({text:document.body.innerText,rows:document.querySelectorAll(".level").length,width:document.documentElement.scrollWidth,bottom:document.querySelector("#forecast").getBoundingClientRect().bottom})')
+        const screen=await evaluate('({text:document.body.innerText,rows:document.querySelectorAll(".level").length,width:document.documentElement.scrollWidth,bottom:(document.querySelector("#overview")??document.querySelector("#forecast")).getBoundingClientRect().bottom})')
         assert.equal(screen.rows,count,name)
         assert.ok(screen.width<=390,name)
         if (name==='关键全断') assert.doesNotMatch(screen.text,/偏上|偏下/)
@@ -80,7 +81,7 @@ async function coldOpen(url) {
       function measure() {
         const price=document.querySelector('#quote strong')?.innerText
         if (!window.quoteMs && price && /[0-9]/.test(price)) window.quoteMs=performance.now()
-        if (window.quoteMs && document.querySelectorAll('.level').length===9)
+        if (window.quoteMs && document.querySelectorAll('.level').length===6)
           window.tableMs=performance.now()
         else if(performance.now()<20000) requestAnimationFrame(measure)
       }
@@ -95,7 +96,7 @@ async function coldOpen(url) {
     // 与页面并行订阅另一条官方逐笔推送。记录每一条同秒样本，避免挑出恰好一致的一条。
     for (const symbol of ['BTC','ETH']) {
       await evaluate('document.querySelector("[data-coin='+symbol+']").click()')
-      await until('document.querySelectorAll(".level").length===9 && document.querySelector("#quote small").innerText.includes("币安")')
+      await until('document.querySelectorAll(".level").length===6 && document.querySelector("#quote small").innerText.includes("币安")')
       const samples=await evaluate(`new Promise(resolve=>{
         const rows=[]
         const socket=new WebSocket('${binance(symbol).trade}')

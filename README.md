@@ -1,10 +1,5 @@
-## 这是什么
-BTC、ETH 永续行情仪表盘。只读，按日本时间显示，买入价只存本机。
-## 网址
-[网页](https://aba415319ming.github.io/market-dashboard/) · [最新判断](https://aba415319ming.github.io/market-dashboard/latest.md)
-## 数据
-现价和判分用币安永续，未归档的历史缺口可用 OKX 换算。其余来源见[接口表](site/venues.js)和页面「来源和时间」。
-## 算法
-[规则](site/rules.js)按动量和中层人数分位算方向。强平与借贷用于选价位。[日志说明](../../blob/log/README.md)列出胜率口径。
-## 排错
-查看[发布记录](../../actions)、[收盘缺口](https://aba415319ming.github.io/market-dashboard/coverage.md)和[每日判断](../../tree/log)。
+# BTC 和 ETH 永续行情仪表盘
+[手机网页](https://aba415319ming.github.io/market-dashboard/) · [快照](https://aba415319ming.github.io/market-dashboard/latest.md) · [收盘覆盖](https://aba415319ming.github.io/market-dashboard/coverage.md)
+只读，日本时间。中层方向参考历史样本，大、小层只看远近。买入价仅存本机。
+币安永续成交，持仓由手机补到整点。合约估算、Hyperliquid 大户、链上借贷分列。盘口和爆后历史只作参考。
+[判断规则](site/rules.js) · [历史回放](tests/outcomes.mjs) · [日志说明](../../blob/log/README.md) · [云端更新](../../actions) · [本地运行](AGENTS.md)

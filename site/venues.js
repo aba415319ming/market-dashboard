@@ -15,6 +15,13 @@ export function binance(symbol) {
   return {
     ticker:host+'/fapi/v2/ticker/price'+param,
     oi:host+'/fapi/v1/openInterest'+param,
+    depth:host+'/fapi/v1/depth'+param+'&limit=1000',
+    interest(start,end) {
+      permitted(start,end)
+      const limit=(end-start)/H
+      if(start%H||!Number.isInteger(limit)||limit>500)throw RangeError('持仓分页须为 1 至 500 个整点')
+      return host+'/futures/data/openInterestHist'+param+'&period=1h&startTime='+start+'&endTime='+(end-H)+'&limit='+limit
+    },
     accounts:host+'/futures/data/globalLongShortAccountRatio'+param+'&period=1h&limit=1',
     funding:host+'/fapi/v1/fundingRate'+param+'&limit=1',
     fundingRange(start,end,mark=false) {
@@ -66,6 +73,8 @@ export function gate(symbol) {
   const base='https://api.gateio.ws/api/v4/futures/usdt/', contract=symbol+'_USDT'
   return {
     contract:base+'contracts/'+contract,
+    depth:tick=>base+'order_book?contract='+contract+'&interval='+tick+'&limit=300',
+    candles:base+'candlesticks?contract='+contract+'&interval=1h',
     accounts:base+'contract_stats?contract='+contract+'&interval=1h&limit=720',
     liquidations:(start,offset)=>base+'liq_orders?contract='+contract+'&from='+start/1000+'&to='+((start+H)/1000-1)+'&limit=1000&offset='+offset
   }
@@ -80,11 +89,6 @@ export function hyperliquid() {
 export function coinbase(){return 'https://api.exchange.coinbase.com/products/USDT-USD/ticker'}
 // https://docs.kraken.com/api-reference/market-data/get-ticker-information
 export function kraken(){return 'https://api.kraken.com/0/public/Ticker?pair=USDTUSD'}
-// https://docs.sqd.dev/en/portal/introduction/finalized-and-recent-data
-export function sqd(){
-  const base='https://portal.sqd.dev/datasets/ethereum-mainnet'
-  return {head:base+'/head',stream:base+'/finalized-stream'}
-}
 // https://ethereum.publicnode.com/
 export function publicNode(){return 'https://ethereum-rpc.publicnode.com'}
 // https://drpc.org/chainlist/ethereum-mainnet-rpc

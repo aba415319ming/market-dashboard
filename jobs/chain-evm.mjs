@@ -8,6 +8,9 @@ const splitWords = x => x?.slice(2).match(/[0-9a-f]{64}/gi)?.map(w => BigInt('0x
 const addr = w => '0x' + word(w).slice(-40)
 const required = condition => { if (!condition) throw Error('Multicall3 返回不全') }
 
+// https://docs.mevblocker.io/how-to/transactions/configure-wallet
+const historyNode=()=> 'https://rpc.mevblocker.io'
+
 // https://ethereum.org/en/developers/docs/apis/json-rpc/
 export async function rpc(method, params = [], budget) {
   const [filter] = params
@@ -20,12 +23,13 @@ export async function rpc(method, params = [], budget) {
   if (method==='eth_getBlockByNumber' && !['latest','finalized'].includes(filter) &&
       !(Number.isSafeInteger(first) && first>=FIRST)) throw Error('超出允许读取的区块范围')
   const body = JSON.stringify({jsonrpc:'2.0',id:1,method,params})
-  const endpoints = !logs ? [publicNode,dRPC,flashbots] :
-    blocks<=100 ? [dRPC,publicNode,flashbots] : [flashbots,publicNode]
+  const endpoints = !logs ? [publicNode,dRPC,flashbots,historyNode] :
+    blocks<=100 ? [dRPC,publicNode,historyNode,flashbots] :
+    blocks<=2000 ? [flashbots,historyNode,publicNode] : [historyNode]
   for (const endpoint of endpoints) {
     budget?.throwIfAborted()
     try {
-      const timeout = AbortSignal.timeout(budget ? 3500 : 15000)
+      const timeout = AbortSignal.timeout(budget && blocks<=2000 ? 3500 : 15000)
       const response = await request(endpoint(), {
         method:'POST',headers:{'Content-Type':'application/json'},body,
         signal:budget ? AbortSignal.any([budget,timeout]) : timeout
@@ -68,10 +72,10 @@ function decode(data, count) {
 }
 
 // https://github.com/mds1/multicall3#usage
-async function batch(block, calls, size = 180) {
+async function batch(block, calls, size = 180, query = rpc) {
   const groups = Array.from({length:Math.ceil(calls.length/size)}, (_,i) => calls.slice(i*size,(i+1)*size))
   const chunks = await mapLimit(groups,3,async group => {
-    const data = await rpc('eth_call',[{to:multicall,data:encode(group)},block])
+    const data = await query('eth_call',[{to:multicall,data:encode(group)},block])
     return decode(data, group.length)
   })
   return chunks.flat()
@@ -83,12 +87,41 @@ export async function ethTotal(addresses) {
   return Number(balances.reduce((s,b)=>s+b[0],0n))/1e18
 }
 
-function family(words) {
+function tokenSymbol(words) {
   if (!words?.length) return
   const bytes = words.length > 1 ? words.slice(2) : words
-  const symbol = Buffer.from(bytes.map(word).join(''),'hex').toString('utf8').replace(/\0/g,'')
+  return Buffer.from(bytes.map(word).join(''),'hex').toString('utf8').replace(/\0/g,'')
+}
+
+function family(words) {
+  const symbol = tokenSymbol(words)
   if (/BTC/i.test(symbol)) return 'BTC'
   if (/ETH/i.test(symbol)) return 'ETH'
+}
+
+// https://docs.base.org/get-started/connect-to-base
+async function baseMetadata(method,params) {
+  const body=JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+  const response=await request('https://mainnet.base.org',{method:'POST',headers:{'Content-Type':'application/json'},body})
+  const {result}=await response.json()
+  required(result)
+  return result
+}
+
+// https://eips.ethereum.org/EIPS/eip-20
+export async function marketAssets(chainId,tokens) {
+  required([1,8453].includes(chainId)&&tokens.every(t=>/^0x[0-9a-f]{40}$/i.test(t)))
+  const data=await batch('latest',tokens.flatMap(t=>[[t,'0x95d89b41'],[t,'0x313ce567']]),120,chainId===1?rpc:baseMetadata)
+  return new Map(tokens.map((t,i)=>[t,{symbol:tokenSymbol(data[i*2]),decimals:Number(data[2*i+1]?.[0])}]))
+}
+
+// https://docs.morpho.org/developers/contracts/oracles/
+// price() on the market's own oracle always reads its current collateral/loan ratio.
+export async function marketOracles(chainId,contracts) {
+  required([1,8453].includes(chainId)&&contracts.every(t=>/^0x[0-9a-f]{40}$/i.test(t)))
+  const data=await batch('latest',contracts.map(t=>[t,'0xa035b1fe']),24,chainId===1?rpc:baseMetadata)
+  const at=Date.now()
+  return new Map(contracts.map((t,i)=>[t,{price:Number(data[i]?.[0]),at}]))
 }
 
 // Each reserve has a stable numeric id even when another reserve was removed.
@@ -195,8 +228,9 @@ async function positions(block,pool,accounts,assets) {
   })
 }
 
+// https://aave.com/help/borrowing/liquidations
 export function liquidation(a, prices) {
-  if (a.incomplete || !(a.debt>100000)) return null
+  if (a.incomplete || !(a.debt>100000 && a.collateral>=2000)) return null
   let fixed = 0, moving = 0, debt = 0, collateral = 0, suppliedETH = 0, borrowedETH = 0
   const adjusted = {BTC:0,ETH:0}, borrowed = {BTC:0,ETH:0}
   for (const p of a.parts) {
@@ -220,10 +254,18 @@ export function liquidation(a, prices) {
   const k = fixed / moving
   const side = moving>0 && k>0 && k<1 ? -1 : moving<0 && k>1 ? 1 : 0
   if (!side) return result
+  // HF(h) = (fixedCollateral + k × movingCollateral) / (fixedDebt + k × movingDebt).
+  // At 0.95 the associated root may not be reachable on this side, e.g. a mixed basket.
+  const variableDebt=borrowed.BTC+borrowed.ETH
+  const full=(fixed-.05*(debt-variableDebt))/(moving+.05*variableDebt)
   for (const coin of ['BTC','ETH']) {
     // 跌时按被扣的抵押品分配。涨时清算人要买回债务币，以触发价计算待还的一半。
     const usd = side>0 ? borrowed[coin] * k * .5 : a.debt * .5 * adjusted[coin] / collateral
-    if (prices[coin]>0 && usd>0) result.points.push({coin,kind:'loan',side,price:prices[coin]*k,usd})
+    if (prices[coin]>0 && usd>0) result.points.push({
+      coin,kind:'loan',side,price:prices[coin]*k,usd,
+      fullPrice:Number.isFinite(full)&&full>0&&side*(full-k)>0?prices[coin]*full:null,
+      collateralUSD:a.collateral,debtUSD:a.debt
+    })
   }
   return result
 }
@@ -235,7 +277,7 @@ async function poolSnapshot(name,users,block,prices) {
   const results = accounts.map(a=>liquidation(a,prices)).filter(Boolean)
   const points = results.flatMap(r=>r.points)
   return {
-    name,total:users.length,checked:users.length-(accounts.length-results.length),count:results.length,
+    name,protocol:name==='Aave'?'Aave v3':name,chain:'Ethereum',total:users.length,checked:users.length-(accounts.length-results.length),count:results.length,
     loopCount:results.filter(r=>r.loopUSD>0).length,
     activeUSD:results.reduce((s,r)=>s+r.activeUSD,0),loopUSD:results.reduce((s,r)=>s+r.loopUSD,0),points
   }

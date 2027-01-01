@@ -1,3 +1,4 @@
+import { loadInterest, loadDepth } from '../site/interest.js'
 import { coins, H, M as MIN, D as DAY, span as duration } from '../site/config.js'
 import { percentile as ratioRank } from '../site/rules.js'
 import {
@@ -265,15 +266,6 @@ async function fillRest(symbol, bars, interval, start, end) {
   return unique([...extra.flat(),...bars])
 }
 
-function makeOi(hours, metrics) {
-  // 使用每小时结束时（下一小时 00 分）的固定快照。缺失时只扫价，不跨小时补差。
-  const samples = new Map(metrics.filter(x=>x.oi>0 && x.t%H===0).map(x=>[x.t-H,x.oi]))
-  const rows = hours.map(({t,h,l,c})=>({t,h,l,c,oi:samples.get(t)??null}))
-  const last = rows.findLast(x=>x.oi>0)
-  const prev = last && samples.get(last.t-DAY)
-  return {oi:rows,oiTime:last?last.t+H:null,oiChange:prev?last.oi/prev-1:null}
-}
-
 const factors=new WeakMap()
 async function history(symbol, now, from, prior) {
   const end = Math.floor(now/MIN)*MIN, hourEnd=limitHour(now), today=startDay(now)
@@ -318,11 +310,10 @@ async function history(symbol, now, from, prior) {
   days=unique([...aggregate(hours,DAY),...days]).filter(b=>b.t>=dayStart)
   const bars={'1m':minutes,'15m':aggregate(minutes,15*MIN,MIN),'1h':hours,'4h':aggregate(hours,4*H),'1d':days}
   if (factor) factors.set(bars,factor)
-  const oi=makeOi(hours,metrics)
+  const oi=await loadInterest(symbol,hours,now,prior?.oiSamples,metrics)
   if (minutes.length<(end-start)/MIN) warnings.push('分钟线有缺口')
   if (anchor) warnings.push('缺少的币安 K 线按 OKX 换算')
-  if (!oi.oiTime) warnings.push('持仓没取到')
-  if (oi.oiTime && oi.oiTime<hourEnd) warnings.push('持仓归档之后仅清除已扫过的估算')
+  if (!oi.oiReady) warnings.push(oi.oiTime?'持仓未补到整点，暂停合约估算':'持仓没取到')
   return {bars,warnings,anchor,...oi}
 }
 
@@ -331,16 +322,17 @@ export function hyperInfo(body,opts={}) {
   return json(hyperliquid().info,{...opts,method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
 }
 
+const numeric=v=>v==null||String(v).trim()===''?NaN:Number(v)
 async function hyperFunding() {
   const [meta,stats] = await hyperInfo({type:'metaAndAssetCtxs'})
-  return {time:Date.now(),rates:Object.fromEntries(meta.universe.map((p,i)=>[p.name,+stats[i]?.funding]))}
+  return {time:Date.now(),rates:Object.fromEntries(meta.universe.map((p,i)=>[p.name,numeric(stats[i]?.funding)]))}
 }
 
 async function fundingFor(symbol, hl) {
   const [r]=await ok(okx(symbol).funding).catch(()=>[])
   const hourRate=hl?.rates?.[symbol]
   const hours=(+r?.nextFundingTime- +r?.fundingTime)/H
-  const okRate=hours>0 ? +r.fundingRate*8/hours : null
+  const okRate=hours>0 ? numeric(r.fundingRate)*8/hours : null
   if (!Number.isFinite(okRate) && !Number.isFinite(hourRate)) return null
   const hlTime=Number.isFinite(hourRate)?hl.time:null
   const okxTime=Number.isFinite(okRate)?+r.ts:null
@@ -440,7 +432,7 @@ function cme(symbol, rows, codes) {
   const row=rows.find(x=>x?.cftc_contract_market_code===codes[symbol])
   const reportDate=String(row?.report_date_as_yyyy_mm_dd??'').slice(0,10)
   if (!reportDate || !(+row.open_interest_all>0) || !Number.isFinite(Date.parse(reportDate))) return null
-  const net=+row.lev_money_positions_long - +row.lev_money_positions_short
+  const net=numeric(row.lev_money_positions_long)-numeric(row.lev_money_positions_short)
   const value='总持仓 '+(+row.open_interest_all).toLocaleString('en-US')+' 张'+
     (Number.isFinite(net)?'，杠杆基金净'+(net<0?'空':'多')+' '+Math.abs(net).toLocaleString('en-US')+' 张':'')
   return {reportDate,time:Date.parse(reportDate),source:'CFTC · CME 标准合约',value}
@@ -448,7 +440,7 @@ function cme(symbol, rows, codes) {
 
 async function fear() {
   const [item]=(await json(alternative())).data
-  if (item.timestamp>0 && +item.value>=0 && +item.value<=100)
+  if (item.timestamp>0 && numeric(item.value)>=0 && +item.value<=100)
     return {time:item.timestamp*1000,source:'Alternative.me',value:+item.value}
   return null
 }
@@ -574,9 +566,9 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
   const weekly=safe(json(report.url)), multiples=safe(json(coinMetrics(now)))
   const results=await Promise.all(symbols.map(async symbol=>{
     const prior=previous?.[symbol]
-    const [data,rank,funding,forced,options]=await Promise.all([
+    const [data,rank,funding,forced,options,depth]=await Promise.all([
       history(symbol, now, from, prior),ratioAt(symbol,now),hl.then(x=>safe(fundingFor(symbol,x))),
-      safe(liquidations(symbol,now)),safe(expiries(symbol))
+      safe(liquidations(symbol,now)),safe(expiries(symbol)),safe(loadDepth(symbol))
     ])
     if (rank.r===null && prior?.ratioTime>now-8*H && Number.isFinite(prior.r)) {
       Object.assign(rank,{r:prior.r,ratioTime:prior.ratioTime,ratioSource:prior.ratioSource})
@@ -585,7 +577,7 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
     if (rank.r===null) data.warnings.push('缺多空人数，中层用乙')
     const extras={mvrv:mvrv(symbol,await multiples),cme:cme(symbol,await weekly,report.codes),
       fear:await fearIndex,liquidations:forced,events:eventsFor(now,await fed,await bls,options)}
-    return {symbol,...data,...rank,funding,extras}
+    return {symbol,...data,...rank,funding,extras,depth}
   }))
   const markets={}
   for (const m of results) {

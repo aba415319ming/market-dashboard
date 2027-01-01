@@ -1,6 +1,7 @@
 import {coins,H,M,span,layers,ALGORITHM_VERSION} from './config.js'
 import {more} from './details.js'
-import {advance,selected,triggerBar,baseline,resumeMarket} from './engine.js'
+import {loadInterest,loadDepth} from './interest.js'
+import {advance,refreshInterest,selected,triggerBar,baseline,resumeMarket} from './engine.js'
 import {tabs,quote,forecast} from './view.js'
 import {stream,usdt,candles,leverage,minuteHistory} from './feed.js'
 const list=Object.keys(coins)
@@ -58,6 +59,7 @@ document.querySelector('main').addEventListener('click',e=>{
 })
 const floor=t=>Math.floor(t/M)*M
 const paused={},buffer=[]
+const currentDepth=s=>snapshot.coins[s].depth
 let syncing,again=false
 function compare(s){
   const m=snapshot.coins[s],other=references[s]
@@ -86,6 +88,7 @@ function quoteTick(s,price,time,source){
   else {m.partial.h=Math.max(price,m.partial.h);m.partial.l=Math.min(price,m.partial.l)}
   compare(s)
   if(old!==price||!m.book[layer])advance(m,snapshot.coins.BTC,{web:true})
+  if(!old&&!m.oiReady)synchronize(true)
   if(symbol===s)schedule()
 }
 function minute(s,bar){
@@ -117,7 +120,7 @@ async function readSnapshot(){
 }
 async function getSnapshot(force){
   const fresh=await readSnapshot().catch(()=>null)
-  if(!fresh&&!force)return
+  if(!fresh&&!force&&!list.some(s=>!snapshot.coins[s].oiReady||snapshot.coins[s].oiTime<Math.floor(Date.now()/H)*H))return
   const now=Date.now(),end=floor(now)
   const inputs={}
   const bases=Object.fromEntries(list.map(s=>{
@@ -131,16 +134,20 @@ async function getSnapshot(force){
     const base=bases[s]
     if(current.usdt?.time>(base.usdt?.time??0))base.usdt=current.usdt
     const bars={...base.bars}
-    const start=s==='BTC'?earliest:firstMinute(base)
+    const hour=Math.floor(now/H)*H
+    const reload=base.time&&(!base.oiReady||base.oiTime<hour)
+    const start=Math.min(s==='BTC'?earliest:firstMinute(base),reload?hour:Infinity)
     const minutes=base.time?minuteHistory(s,start,now).catch(()=>[]):Promise.resolve([])
     await Promise.all(Object.keys(layers).map(async k=>{
       if(bars[k]?.at(-1)?.t+span[k]>=Math.floor(end/span[k])*span[k])return
       try{
-        const rows=await candles(s,k,now)
+        const rows=await candles(s,k,now,bars[k])
         if(rows.length&&rows.at(-1).t>(bars[k]?.at(-1)?.t??0))bars[k]=rows
       }catch{}
     }))
-    inputs[s]={base,bars,minutes:await minutes,now}
+    const seed=[...(current.oiSamples??[]),...(base.oiSamples??[])]
+    const pending=reload?loadInterest(s,bars['1h']??[],now,seed).catch(()=>null):null
+    inputs[s]={base,bars,minutes:await minutes,now,interest:await pending}
   }))
   const next={}
   for(const s of list){
@@ -150,6 +157,9 @@ async function getSnapshot(force){
     if(!base.time)next[s]={...base,bars,cursor:end}
     else if(paused[s]||base.spread>.005||Math.abs((base.usdt?.price??1)-1)>.01)next[s]={...base,bars}
     else next[s]=resumeMarket({...inputs[s],btcBars:inputs.BTC.bars,btcMinutes:inputs.BTC.minutes})
+    const loaded=base.time&&refreshInterest(next[s],inputs[s].interest,minutes,now)
+    if(loaded&&next[s].time>=next[s].oiTime)advance(next[s],next.BTC,{web:true})
+    if(currentDepth(s)?.time>(next[s].depth?.time??0))next[s].depth=currentDepth(s)
     next[s].stale=paused[s]??base.stale
     if(base.live&&!next[s].waiting&&!next[s].stale)buffer.push({...base.live,s})
   }
@@ -177,7 +187,12 @@ async function checkDollar(){
   }catch{}
 }
 async function extras(){
-  for(const s of list)display[s]=await leverage(s)
+  await Promise.all(list.map(async s=>{
+    const [stats,depth]=await Promise.all([leverage(s),loadDepth(s)])
+    display[s]=stats
+    if(depth&&depth.time>(currentDepth(s)?.time??0))snapshot.coins[s].depth=depth
+  }))
+  schedule()
 }
 function start(){
   render()

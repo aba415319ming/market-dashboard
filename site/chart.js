@@ -1,5 +1,6 @@
 import { createChart, CandlestickSeries, LineStyle, ColorType } from './vendor/lightweight-charts-5.4.0.mjs'
-import { jst, priceText } from './config.js'
+import {sourceTimes} from './engine.js'
+import { H, jst, priceText } from './config.js'
 
 // 在图表自身坐标系绘制，拖动、缩放、切换屏幕方向后仍贴着右轴。
 // 同一像素区间的估算与实际分开合计、分开定标，不把两者相加。
@@ -7,7 +8,9 @@ function liquidationBars(series, market, colors) {
   const renderer = {
     draw(target) {
       target.useMediaCoordinateSpace(({context: ctx, mediaSize: {width,height}}) => {
-        const groups = [market.points?.filter(p=>p.kind==='estimate')??[], ...['gate','okx'].map(k=>market.extras?.liquidations?.value?.[k]?.points??[])]
+        const now=Date.now(),real=market.extras?.liquidations
+        const groups=[sourceTimes(market,now).estimate?market.points.filter(p=>p.kind==='estimate'):[],
+          ...['gate','okx'].map(k=>now-real?.time<2*H?real?.value?.[k]?.points??[]:[])]
         const limit=Math.min(width*.24,66)
         for (const [i,points] of groups.entries()) {
           const bins = new Map()
