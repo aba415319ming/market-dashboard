@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {FIRST,borrowers,pools,recordBorrow} from '../jobs/chain-index.mjs'
+import {FIRST,borrowers,pools,recordBorrow,rebuild} from '../jobs/chain-index.mjs'
 import {liquidation,thresholds,rpc} from '../jobs/chain-evm.mjs'
-import {whaleRisk,bands,addressesByReserve,dailyFlow,collectChain} from '../jobs/chain.mjs'
+import {whaleRisk,bands,addressesByReserve,dailyFlow,collectChain,loanSummary} from '../jobs/chain.mjs'
 
 const prices = {BTC:50000,ETH:2000}
 const topic = '0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0'
@@ -135,7 +135,8 @@ test('按小时扩充名单不重跑四小时估值，覆盖日期单独标注',
   assert.equal(updated.BTC.loans.at,now-H)
   assert.equal(updated.BTC.loans.since,index.since)
   assert.equal(updated.BTC.loans.indexSince,startTime(FIRST+1))
-  assert.equal(updated.BTC.loans.loopCount,4)
+  assert.equal(updated.BTC.loans.loopCount,undefined)
+  assert.equal(updated.ETH.loans.loopCount,4)
   assert.equal(updated.state.index.first,FIRST+1)
   assert.deepEqual(methods.sort(),['eth_getBlockByNumber','evm'])
   assert.ok(!Object.hasOwn(saved.loans,'indexSince'))
@@ -178,8 +179,9 @@ test('贷款共同涨跌、抵押比例、奖励与反向清算',()=>{
   const b={...a,parts:[only(100000,'BTC'),only(300000),debt(200000,'ETH')]}
   const up=liquidation(b,prices).points[0]
   assert.equal(up.side,1)
-  assert.equal(up.price,100000)
-  assert.equal(up.usd,26250)
+  assert.equal(up.coin,'ETH')
+  assert.equal(up.price,4000)
+  assert.equal(up.usd,200000)
 })
 
 test('不足十万、账户复核不符、正在被清、循环贷各自处理',()=>{
@@ -248,12 +250,66 @@ test('旧版首次升级缺少循环贷户数，立即复查一次，零户也�
   const index={...cursor(),scanHour:Math.floor(now/H),Aave:[]}
   const previous={BTC:saved,ETH:saved,state:{index,leaders:{at},exchange:{at}}}
   const api=t.mock.method(globalThis,'fetch',async(url,opts)=>{
-    assert.equal(JSON.parse(opts.body).params[0],'latest')
+    if(JSON.parse(opts.body).params?.[0]!=='latest')throw Error('仅最新块可用')
     return Response.json({result:{number:hex(index.last+100),timestamp:hex(now/1000)}})
   })
   const next=await collectChain({now,prices,previous})
-  assert.equal(next.BTC.loans.loopCount,0)
+  assert.equal(next.BTC.loans.loopCount,undefined)
+  assert.equal(next.ETH.loans.loopCount,0)
   assert.equal(next.ETH.loans.at,now)
+  const headCalls=api.mock.calls.filter(c=>JSON.parse(c.arguments[1].body??'{}').params?.[0]==='latest')
+  assert.equal(headCalls.length,1)
   await collectChain({now:now+60000,prices,previous:next})
-  assert.equal(api.mock.callCount(),1)
+  assert.equal(api.mock.calls.filter(c=>JSON.parse(c.arguments[1].body??'{}').params?.[0]==='latest').length,1)
+})
+
+test('押稳定币借 ETH 或 BTC，涨到阈值时按待归还的债务币计算',()=>{
+  for(const coin of ['BTC','ETH']){
+    const a={health:1.2,debt:200000,collateral:300000,parts:[only(300000),debt(200000,coin)]}
+    const data=liquidation(a,prices)
+    assert.equal(data.points.length,1)
+    const point=data.points[0]
+    assert.equal(point.coin,coin)
+    assert.equal(point.side,1)
+    assert.equal(point.price,prices[coin]*1.2)
+    assert.equal(point.usd,120000)
+  }
+})
+
+test('只有汇总结果和扫描进度离开采集器，循环借贷只在以太坊呈现',async t=>{
+  const saved={whales:{at:now},loans:{at:now,loopCount:4},points:[]}
+  const previous={BTC:saved,ETH:saved,state:{
+    leaders:{at:now,addresses:[account(7)]},index:{...cursor(),scanHour:Math.floor(now/H)},
+    exchange:{at:now,BTC:[account(6)],ETH:[account(5)]},history:{BTC:[{at:now,balance:1}],ETH:[{at:now,balance:5}]}
+  }}
+  t.mock.method(globalThis,'fetch',async()=>{throw Error('不应请求')})
+  const next=await collectChain({now,prices,previous})
+  assert.doesNotMatch(JSON.stringify(next),/0x[a-f0-9]{40}/i)
+  assert.equal(next.state.index.total,1)
+  const data={at:now,index:cursor(),reports:[
+    {points:[],loopCount:3,loopUSD:5000,checked:3,total:3},{error:'失败',points:[],checked:0,total:4}
+  ]}
+  const btc=loanSummary(data,'BTC',prices),eth=loanSummary(data,'ETH',prices)
+  assert.equal(btc.up,null)
+  assert.equal(btc.down,null)
+  assert.doesNotMatch(JSON.stringify(btc),/loop/)
+  assert.equal(eth.loopCount,3)
+  assert.equal(eth.loopUSD,5000)
+})
+
+test('内存全量重建从可读首块开始，单页失败不跨越断点',async()=>{
+  const head=FIRST+5901
+  const full=await rebuild(null,now,fallback(head,(a,b)=>[event(a,1),event(b,2)]),0)
+  assert.equal(full.first,FIRST)
+  assert.equal(full.last,head)
+  assert.equal(full.since,startTime(FIRST))
+  assert.equal(full.Aave.length,2)
+  const broken=await rebuild(null,now,fallback(head,(a,b)=>{
+    if(a<=head-2000&&b>=head-2000)throw Error('节点中断')
+    return [event(b,b)]
+  }),0)
+  assert.equal(broken.first,head-1999)
+  assert.equal(broken.last,head)
+  assert.ok(broken.backfillFailed)
+  assert.equal(broken.Aave.length,1)
 })

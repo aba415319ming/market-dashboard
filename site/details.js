@@ -1,7 +1,7 @@
 import {time,shortDate,jst,H,span,layers,number,pct,priceText,sideLabel,rowNames} from './config.js'
 import {regime} from './rules.js'
 import {selected,status,firstTouchNote} from './engine.js'
-import {chevron,esc,money,historyText,arrow,movementText,phaseText,rangeText,switchText,closeToChance} from './view.js'
+import {chevron,esc,money,historyText,arrow,movementText,phaseText,rangeText,switchText,signalText,invalidText} from './view.js'
 const at=x=>x?' · '+shortDate(x):' · 没取到'
 const none='没取到'
 const usd=v=>Number.isFinite(v)?money(v)+' 美元':none
@@ -17,7 +17,7 @@ function realLine(name,v){
   return name+'　'+(v?'多单 '+usd(v.long)+'，空单 '+usd(v.short):none)
 }
 function both(r){
-  return r?'上方 '+usd(r.up)+'，下方 '+usd(r.down):none
+  return r?'上方 '+(usd(r.up)===none?'没算':usd(r.up))+'，下方 '+(usd(r.down)===none?'没算':usd(r.down)):none
 }
 const dated=item=>item?item.source+at(item.time||item.at):none
 function changeSince(m,d,old){
@@ -71,14 +71,14 @@ function rows(snapshot,m,layer,old,live){
       liveLine('持仓',live.oi,live.oiAt,v=>number(v,2)),liveLine('多空人数比',live.ratio,live.ratioAt,v=>number(v,3)),
       liveLine('资金费率',live.fee,live.feeAt,v=>pct(v,4,true)))],
     ['whale','链上大户',w?w.count+' 笔在 30% 内':none,w?.at,
-      text(w?'Hyperliquid 已查 '+w.checked+' / '+w.total+' 户。只统计强平价明确、离现价不超过 30% 的仓位。':'本次没取到，按零计算。',
+      text(w?'Hyperliquid 已查 '+w.checked+' / '+w.total+' 户。只统计强平价明确、离现价不超过 30% 的仓位。':'本次没算。',
       both(w),'风险估计，保证金变化会改变强平价。名单'+at(w?.listAt))],
-    ['loan','链上借贷',l?'已发现 '+number(l.indexTotal??l.total)+' · 循环借贷 '+number(l.loopCount):none,l?.at,
+    ['loan','链上借贷',l?'已发现 '+number(l.indexTotal??l.total)+(m.symbol==='ETH'?' · 循环借贷 '+number(l.loopCount):''):none,l?.at,
       text(l?.indexSince?'名单从 '+jst(l.indexSince)+' 起。两个池分别计户。':'',
         l?.backfillFailed?'向前补名单暂时中断，下次接着补。':'',l?.forwardFailed?'最新借款人尚未补全。':'',
-        l?'已复查 '+number(l.checked)+' 户，债务超过 10 万美元 '+number(l.count)+' 户。清算估计'+l.coverage+'。':'本次没取到，按零计算。',
+        l?'已复查 '+number(l.checked)+' 户，债务超过 10 万美元 '+number(l.count)+' 户。清算估计'+l.coverage+'。':'本次没算。',
         ...(l?.pools||[]).map(p=>p.name+'　'+(p.error?none:'已查 '+p.checked+'/'+p.total+' 户，'+both(p))),
-        '正在被清　'+usd(l?.activeUSD),'ETH 类循环借贷　'+number(l?.loopCount)+' 户，'+usd(l?.loopUSD),
+        '正在被清　'+usd(l?.activeUSD),m.symbol==='ETH'?'ETH 类循环借贷　'+number(l?.loopCount)+' 户，'+usd(l?.loopUSD):'',
         '按 BTC 和 ETH 同比例涨跌估计，其余资产价格固定。清算奖励按抵押资产分别计算。')],
     ['flows','转进转出','只算 OKX · '+(Number.isFinite(f?.net24h)?'净流入 '+number(f.net24h,2)+' '+m.symbol:f?'还没满 24 小时':none),f?.at,
       text(f?f.source+'，共 '+f.count+' 个，储备名单日期 '+f.report+'。':'只算 OKX 自行公开的地址。','按同一组地址的余额变化计算，不参与方向和价位判断。')],
@@ -108,11 +108,11 @@ function conclusion(m,layer,list){
   const line=(text,t=m.time)=>jst(t)+'　'+text
   if(!d?.ok||status(m,layer,Date.now()).reason)return line(who+'　数据不够，不下结论')
   return [line(who+'　日本时间'),line('现价 '+priceText(m.price,m.symbol)+'　'+m.source),
-    line(sideLabel(d.direction)+' '+pct(d.probability),d.at),
+    line(signalText(d),d.at),
     ...(firstTouchNote(d)?[line(firstTouchNote(d))]:[]),
     line(phaseText(d)),...(d.movement?[line(movementText(d),d.movement.time)]:[]),
-    ...d.rows.flatMap((r,i)=>r.side?[line(arrow(r.side)+rowNames[i]+' '+number(r.price)+' '+rangeText(r)+' '+(r.touched?'已碰到，等确认':pct(r.probability)+'，只看远近 '+pct(r.neutral)+(closeToChance(r)?'，和瞎猜一样':''))+(r.switched?'，'+switchText(r):''))]:[]),
-    line((d.direction>0?'跌破 ':'涨破 ')+number(d.invalid)+'，这次判断作废。',d.at),
+    ...d.rows.flatMap((r,i)=>r.side?[line(arrow(r.side)+rowNames[i]+' '+number(r.price)+' '+rangeText(r)+' '+(r.touched?'已碰到，等确认':pct(r.probability)+'，只看远近 '+pct(r.neutral))+(r.switched?'，'+switchText(r):''))]:[]),
+    line(invalidText(d),d.at),
     ...list.filter(([k])=>!['cost','k','source'].includes(k)).map(([,label,value,t])=>line(label+'　'+value,t||m.time)),
     line(location.href)].join('\n')
 }

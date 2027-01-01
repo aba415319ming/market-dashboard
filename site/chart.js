@@ -62,7 +62,7 @@ export async function drawChart(container,market,decision) {
     localization:{locale:'zh-CN',timeFormatter:fmt,priceFormatter:p=>priceText(p,market.symbol),tickmarksPriceFormatter:list=>list.map(()=>'')},
     handleScroll:{vertTouchDrag:false},handleScale:{axisPressedMouseMove:{time:true,price:false}}
   })
-  const levels=[...decision.rows.map(r=>r.price),decision.invalid]
+  const levels=[...decision.rows.map(r=>r.price),decision.invalid].filter(Number.isFinite)
   const candleStyle=()=>({upColor:colors.up,downColor:colors.down,wickUpColor:colors.up,wickDownColor:colors.down})
   const series=chart.addSeries(CandlestickSeries,{
     ...candleStyle(),borderVisible:false,priceLineVisible:false,lastValueVisible:false,

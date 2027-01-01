@@ -23,7 +23,7 @@ export function update(state,btc,layer,{high,low,confirm,minutes,web=false}={}) 
   const {symbol,price,time,bars,points}=state
   const old=state.book[layer]??{}
   const args={symbol,price,time,layer,bars:bars[layer],daily:bars['1d'],btcBars:btc?.bars[layer],btcPrice:btc?.price,
-    high,low,confirm,points,hourly:bars['1h'],minutes}
+    high,low,confirm,points,sources:sourceTimes(state,time),hourly:bars['1h'],minutes}
   const b=calculate({...args,version:'B',previous:old.b})
   const a=layer==='4h' && hasRank(state,time)?calculate({...args,version:'A',rank:state.r,previous:old.a,observedPhase:b.phase}):null
   const next={a,b,score:old.score}
@@ -33,11 +33,16 @@ export function update(state,btc,layer,{high,low,confirm,minutes,web=false}={}) 
   state.book[layer]=next
   return d
 }
+export function sourceTimes(m,now) {
+  const valid=(t,ttl)=>t&&t<=now&&now-t<ttl?t:null
+  return {estimate:valid(m.oiTime,75*M),whale:valid(m.whales?.at,4*H),loan:valid(m.loans?.at,4*H)}
+}
 export function advance(state,btc,opts={}) {
   if(!state?.price||state.stale)return
   const {high=state.price,low=state.price}=opts
   if(state.spread>.005||Math.abs((state.usdt?.price??1)-1)>.01)return
-  state.points=sweep((state.points??[]).filter(p=>p.kind==='estimate'||state.time-(p.kind==='whale'?state.whales:state.loans)?.at<4*H),high,low)
+  const times=sourceTimes(state,state.time)
+  state.points=sweep((state.points??[]).filter(p=>times[p.kind]),high,low)
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0
@@ -46,6 +51,7 @@ export function advance(state,btc,opts={}) {
 }
 export function reasons(d){
   const good=[],bad=[]
+  if(!d.direction)return {good,bad}
   function add(sign,text){
     if(sign)(Math.sign(sign)===d.direction?good:bad).push(text)
   }
@@ -55,6 +61,7 @@ export function reasons(d){
 }
 
 export function firstTouchNote(d){
+  if(!d.direction)return ''
   const row=d.rows[d.direction>0?5:3]
   if(row.touched||!(row.probability>.5))return ''
   const side=d.direction>0?'下面':'上面'

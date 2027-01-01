@@ -41,15 +41,15 @@ function base(){
   advance(m,m)
   return m
 }
-test('顺序、晚到和重复的三根线，各只触发一次小层作废。晚到的快照不能把它恢复',()=>{
-  const old=base(),d=selected(old.book['1h'])
+test('顺序、晚到和重复的三根线，各只触发一次中层作废。晚到的快照不能把它恢复',()=>{
+  const old=base(),d=selected(old.book['4h'])
   const lines=[0,1,2].map(i=>({t:start+i*M,c:50000,h:50000,l:50000,source:'币安合约'}))
   lines[1][d.direction>0?'l':'h']=d.invalid
   const variants=[lines,[lines[2],lines[0],lines[1]],[...lines,...lines]]
   const results=variants.map(minutes=>{
     const invalid=[]
     const view=replayMinutes({base:old,start,end:start+3*M,bars:old.bars,minutes,web:true,record:(m,k)=>{
-      if(k==='1h'&&selected(m.book[k]).event==='invalid')invalid.push(m.time)
+      if(k==='4h'&&selected(m.book[k]).event==='invalid')invalid.push(m.time)
     }})
     assert.deepEqual(invalid,[start+2*M])
     const merged=baseline(view,old)

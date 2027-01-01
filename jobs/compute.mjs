@@ -23,6 +23,11 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
   const ledger=[],next={chain,saved:{},checkpoints:{},interrupted:{},algorithmVersion,since:reset?generated:state.since||generated}
   for(const symbol of Object.keys(coins).filter(s=>markets[s])){
     const market=markets[symbol],old=previous.coins?.[symbol]
+    const versions=structuredClone(old?.versions??{})
+    if(reset)versions[previous.algorithmVersion??1]=Object.fromEntries(keys.map(k=>{
+      const score=old.book?.[k]?.score?.selected
+      return [k,{count:score?.count??0,wins:score?.wins??0,until:old.time}]
+    }))
     const saved=reset?[]:state.saved?.[symbol]??[]
     const {oi,bars,...meta}=market, warnings=[...(market.warnings??[])]
     const log=(m,key,final)=>{
@@ -69,7 +74,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
         ledger.push({symbol,t,missing:'大户、借贷、公开地址余额快照缺失，未补造'})
     }
     const onchain=chain[symbol]??{}
-    const m=snapshot.coins[symbol]={...meta,symbol,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
+    const m=snapshot.coins[symbol]={...meta,symbol,versions,snapshotAt:generated,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
       cursor,gap,spike:base?.spike,whales:onchain.whales??null,loans:onchain.loans??null,flows:onchain.flows??null,
       points:estimateLiquidations(oi).concat(onchain.points??[])}
     const since={estimate:Math.floor(end/H)*H,whale:m.whales?.at,loan:m.loans?.at}

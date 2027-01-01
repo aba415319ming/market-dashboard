@@ -25,11 +25,13 @@ function directionDetail(d){
     for(let i=0;i<remainder;i++)routes[order[i]]++
   }
   return '<div class="routes">'+routes.map((v,i)=>'<span>'+routeNames[i]+'<b>'+(v==null?'—':v+'%')+'</b></span>').join('')+'</div>'+
-    '<p>两边第一步都没碰到 '+pct(d.miss,2)+'。方向看上下同样远的两点，表格看实际价位。</p>'+
+    '<p>两边第一步都没碰到 '+pct(d.miss,2)+'。当前界限为 '+number(d.bounds[0])+' 和 '+number(d.bounds[1])+'。已碰未确认时用下一档。</p>'+(!d.direction?'<p>只按价位远近计算，未计为一次方向判断。</p>':
     [['支持',good],['反对',bad]].map(([name,arr])=>'<p><b>'+name+'</b>　'+(arr.length?arr.map(esc).join('<br>'):'暂无可用数据')+'</p>').join('')+
-    '<p>版本'+(d.version==='A'?'甲，势头加多空人数':'乙，只看价格势头')+'。强平和清算只用来选价位。</p>'
+    '<p>版本'+(d.version==='A'?'甲，势头加多空人数':'乙，只看价格势头')+'。强平和清算只用来选价位。</p>')
 }
-export const closeToChance=r=>!!r.side&&Number.isFinite(r.probability)&&Number.isFinite(r.neutral)&&Math.abs(r.probability-r.neutral)<.03-1e-12
+export const signalText=d=>d.direction?arrow(d.direction)+' '+sideLabel(d.direction)+' '+pct(d.probability):d.layer==='4h'?'看不出方向':'只看远近'
+export const invalidText=d=>d.direction?(d.direction>0?'跌到 ':'涨到 ')+number(d.invalid)+'，这次判断作废':'没有方向判断，不设作废价'
+export const turnText=d=>(d.phase.side>0?'跌到 ':'涨到 ')+priceText(d.phase.turn,d.symbol)+'，这一段算走完'
 export const rangeText=r=>r.near?number(r.near)+'–'+number(r.end):''
 export const switchText=r=>r.switched?time(r.switched.time)+' 从 '+number(r.switched.from)+' 换成 '+number(r.switched.to):''
 export function movementText(d) {
@@ -48,15 +50,17 @@ function explain(d,r,i,m){
     return '<p>'+phaseText(d)+'</p><p>'+(active?'这一段再创'+(r.side>0?'新高':'新低'):'先掉头，再估计下一段停在哪')+
       '。概率指'+(active?'先刷新本段极值':'先掉头')+'的机会。大字是中间价，小字是 75% 到 25% 的价位范围，未必在第三步之外。用时按到中间价估算。</p>'
   }
-  const opposite=d.rows[r.side>0?5:3],next=d.rows[i-r.side]
+  const opposite=d.rows.find(row=>row.side===-r.side&&row.price===d.bounds[r.side>0?1:0])??d.rows[r.side>0?5:3],next=d.rows[i-r.side]
   const parts=[]
-  if(r.step===1&&r.side!==d.direction&&r.probability>.5)
+  if(d.direction&&r.step===1&&r.side!==d.direction&&r.probability>.5)
     parts.push('这一格近，所以先碰到的可能大。方向比的是上下同样远的两点。')
-  parts.push('只看远近时去掉方向影响。两者相差不到 3 个百分点，标为「和瞎猜一样」。')
+  parts.push('只看远近时去掉方向影响。第一步碰到还没确认，先用下一步作界限。')
   if(r.switched)parts.push(switchText(r)+'。')
   if(r.step===1&&d.movement)parts.push(movementText(d)+'。')
   if(opposite.switched)parts.push('另一边第一步在 '+switchText(opposite)+'。')
-  parts.push(esc(r.source)+'。强平 '+money(r.amounts.estimate)+' 美元，按假设杠杆估的，只用来选价位。大户 '+money(r.amounts.whale)+' 美元，借贷 '+money(r.amounts.loan)+' 美元。')
+  parts.push(esc(r.source)+' · '+jst(r.pickedAt)+' 定价。')
+  if(r.kind)parts.push(...[['estimate','合约估算'],['whale','链上大户'],['loan','借贷清算']].map(([k,label])=>
+    label+' '+(Number.isFinite(r.amounts[k])?money(r.amounts[k])+' 美元 · '+jst(r.sources?.[k]):'没算')))
   parts.push((r.step<3?'冲破看 '+number(next.price):'冲破后重算下一档')+'，冲不破看另一边第一步 '+number(opposite.price)+'。')
   parts.push('限 '+duration(30,d.layer)+'，先到这里，且没先到另一边第一步。')
   return parts.map(p=>'<p>'+p+'</p>').join('')
@@ -84,23 +88,22 @@ export function forecast(m,layer,open,now,loading=false,offline=false) {
     '<button data-layer="'+k+'" aria-pressed="'+(layer===k)+'">'+name+' <span class="'+color(other(k))+'">'+(arrow(other(k))||'—')+'</span></button>').join('')+'</nav>'
   if(fatal){
     if(loading)return '<div class="empty" role="status">正在读取行情…</div>'
-    const switcher=Object.keys(layers).some(other)?'<div class="dir"><b>'+layers[layer]+'层数据不够</b>'+nav+'</div>':''
+    const switcher=Object.keys(layers).some(k=>other(k)!=null)?'<div class="dir"><b>'+layers[layer]+'层数据不够</b>'+nav+'</div>':''
     return switcher+'<div class="empty" role="status">数据不够，不下结论<small>'+esc(health.reason||'K 线不足或波动为零')+'</small></div>'
   }
   const detail=(key,fn)=>open===key?'<div class="detail">'+fn()+'</div>':''
   const disclosure=key=>' data-open="'+key+'" aria-expanded="'+(key===open)+'"'
   const last=record.score?.selected?.last??[]
   const flags=[]
-  if(!record.score?.selected?.proven)flags.push('还没赢过瞎猜')
-  if(d.probability<.52)flags.push('几乎对半')
-  if(other('1d')*other('1h')===-1)flags.push('小的在逆着大的走')
+  if(d.direction&&d.probability<.52)flags.push('几乎对半')
+  if(m.snapshotAt&&now-m.snapshotAt>4500000)flags.push('数据停在 '+time(m.snapshotAt))
   if(firstTouchNote(d))flags.push(firstTouchNote(d))
   if(m.waiting)flags.push('分钟线未补齐，保留上次判断')
   if(record.web)flags.push('网页算的')
   if(d.lastBar?.source?.includes('换算'))flags.push('K 线换算')
   if(offline)flags.push('断网 · '+time(m.time))
   flags.push(...health.warnings)
-  let html='<div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+arrow(d.direction)+' '+sideLabel(d.direction)+' '+pct(d.probability)+'</span><small>'+time(d.at)+' 算</small></button>'+nav+'</div>'+
+  let html='<div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+signalText(d)+'</span><small>'+time(d.at)+' 算</small></button>'+nav+'</div>'+
     '<div class="note'+(flags.join(" ").length>27?" long":"")+'">'+flags.map(f=>'<span>'+f+'</span>').join('')+'</div>'+detail('direction',()=>directionDetail(d))+
     '<div class="grid labels"><span>阶段</span><span>价位</span><span>距现价</span><span>概率 / 只看远近</span><span>大约多久</span></div>'
   html+=d.rows.map((r,i)=>{
@@ -111,10 +114,10 @@ export function forecast(m,layer,open,now,loading=false,offline=false) {
       '<span class="name '+color(r.side)+'"><i>'+arrow(r.side)+'</i>'+rowNames[i]+'</span>'+
       '<span class="price">'+price+(r.near?'<small>'+rangeText(r)+'</small>':'')+'</span>'+
       '<span class="'+color(r.side)+'">'+pct(r.change,r.side?1:0,true)+'</span>'+
-      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+pct(r.probability)+'<small class="neutral"> / '+pct(r.neutral)+'</small>'+(closeToChance(r)?'<small>和瞎猜一样</small>':'')+'</b><span class="eta">'+(r.side?duration(r.units,layer):'现在')+'</span>')+
+      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+pct(r.probability)+'<small class="neutral"> / '+pct(r.neutral)+'</small>'+'</b><span class="eta">'+(r.side?duration(r.units,layer):'现在')+'</span>')+
       (note?'<small class="switch">'+note+'</small>':'')+'</button>'+detail(k,()=>explain(d,r,i,m))
   }).join('')
-  html+='<button class="line"'+disclosure('invalid')+'>'+shield+'<span>'+(d.direction>0?'跌破':'涨破')+' <b class="'+color(-d.direction)+'">'+number(d.invalid)+'</b>，这次判断作废</span>'+chevron+'</button>'+
+  html+='<button class="line"'+disclosure('invalid')+'>'+shield+'<span>'+turnText(d)+'<small>'+invalidText(d)+'</small></span>'+chevron+'</button>'+
     detail('invalid',()=>'<p>最初离现价两倍波动，每根 K 线收盘时只往现价收。碰到就重算，新方向可能和原来一样。</p>')+
     '<button class="line"'+disclosure('history')+'>'+history+(last.length?'<span>'+layers[layer]+'层最近 '+last.length+' 次，对了 <b>'+last.reduce((a,b)=>a+b,0)+'</b> 次</span><span class="end">已确认</span>':'<span>'+layers[layer]+'层还没有判完的</span>')+chevron+'</button>'+
     detail('history',()=>historyText(record))

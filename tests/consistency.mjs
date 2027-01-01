@@ -34,8 +34,7 @@ function fields(row, i, d) {
   const price = p + (row.near ? number(row.near)+'–'+number(row.end) : '')
   const eta = (row.side ? duration(row.units, d.layer) : '现在')
   return [label, price, pct(row.change, row.side ? 1 : 0, true),
-    ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability)+'/'+pct(row.neutral)+
-      (row.side&&Number.isFinite(row.probability)&&Math.abs(row.probability-row.neutral)<.03-1e-12?'和瞎猜一样':''), eta]),
+    ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability)+'/'+pct(row.neutral), eta]),
     ...(row.switched ? [time(row.switched.time)+'从'+number(row.switched.from)+'换成'+number(row.switched.to)] : i===4&&d.movement?[time(d.movement.time)+'未换档，'+(d.movement.repriced?'方向或波动重算':'现价变动')]:[])]
 }
 
@@ -89,9 +88,9 @@ try {
       if (d.event === 'initial' || d.event === 'invalid') assert.deepEqual(calc.invalid, d.invalid)
       assert.deepEqual(view.model, calc.rows, key + ' Chrome 与 Node 的规则计算不同')
       assert.deepEqual(view.cells.map(cells => cells.map(compact)), calc.rows.map((r, i) => fields(r, i, d)))
-      const signal = (d.direction > 0 ? '↑' : '↓') + sideLabel(d.direction) + pct(d.probability)
+      const signal = d.direction ? (d.direction > 0 ? '↑' : '↓') + sideLabel(d.direction) + pct(d.probability) : layer==='4h'?'看不出方向':'只看远近'
       assert.equal(compact(view.direction), signal + time(d.at) + '算')
-      assert.equal(compact(view.invalid), (d.direction > 0 ? '跌破' : '涨破') + number(d.invalid) + '，这次判断作废')
+      assert.equal(compact(view.invalid), (d.phase.side>0?'跌到':'涨到')+priceText(d.phase.turn,d.symbol)+'，这一段算走完'+(d.direction?(d.direction>0?'跌到':'涨到')+number(d.invalid)+'，这次判断作废':'没有方向判断，不设作废价'))
       const last = record.score?.selected?.last ?? []
       assert.ok(compact(view.history).includes(last.length ? '最近' + last.length + '次，对了' + last.reduce((a, b) => a + b, 0) + '次' : '还没有判完的'))
       assert.equal(view.routes.length, 4)

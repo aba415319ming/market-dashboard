@@ -55,10 +55,26 @@ for(const [s,m] of Object.entries(snapshot.coins)){
     const d=selected(r)
     if(!d?.ok)continue
     assert.deepEqual(table(d).rows,d.rows)
+    for(const level of [...d.up,...d.down]){
+      const row=d.rows.find(r=>r.step>0&&r.step<4&&r.price===level.price)
+      assert.equal(row.pickedAt,level.pickedAt)
+      assert.ok(row.pickedAt<=d.time)
+      if(!level.kind)continue
+      const cell=level.cells[level.chosen]
+      for(const kind of ['estimate','whale','loan']){
+        assert.equal(row.amounts[kind],level.sources[kind]?cell[kind]:null)
+        if(level.sources[kind])assert.ok(level.sources[kind]<=row.pickedAt)
+      }
+      const center=Math.exp(level.mark/cell[level.kind])
+      assert.equal(Math.round(center/coins[s])*coins[s],row.price)
+    }
     assert.ok(d.rows.every(r=>r.price>0&&Number.isFinite(r.price)))
   }
 }
 if(!Object.values(snapshot.coins).some(m=>m.time>generated-5*M))throw Error('两币均无新成交，保留旧快照')
+for(const payload of [snapshot,next,ledger]){
+  if(/0x[0-9a-f]{40}/i.test(JSON.stringify(payload)))throw Error('公开输出含未汇总标识，停止发布')
+}
 const md=markdown(snapshot)
 await mkdir(output,{recursive:true})
 await cp('site',output+'/site',{recursive:true})

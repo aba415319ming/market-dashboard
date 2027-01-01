@@ -1,10 +1,10 @@
 // 时间、收盘线、分钟极值和快照均由调用方给出。价格用 USDT，概率和涨跌幅用小数。
 import { coins, span, M, H as HOUR } from './config.js'
-const WEIGHT = { '1h': .25, '4h': .45, '1d': .40 }
+const WEIGHT = { '1h': 0, '4h': .45, '1d': 0 }
 const positive = x => Number.isFinite(x) && x > 0
 const bounded = x => Math.min(1, Math.max(0, x))
 const amounts = () => ({ estimate: 0, whale: 0, loan: 0 })
-const total = a => a.estimate + a.whale + a.loan
+const kinds = ['estimate','whale','loan']
 const distance = (p, from, side) => side * ln(p / from)
 const shifted = (p, d) => p * exp(d)
 const last = list => list?.[list.length - 1]
@@ -81,11 +81,12 @@ export function momentum(bars, partialPrice, interval) {
 function signal(m, layer, rank, previous, reset) {
   const r = layer === '4h' && Number.isFinite(rank) && rank >= 0 && rank <= 1 ? rank : null
   const raw = WEIGHT[layer] * tanh(m / 1.5) - (r === null ? 0 : .15 * (2 * r - 1))
-  const proposed = Math.sign(raw) || previous?.direction || 1
-  const held = !reset && previous && proposed !== previous.direction && Math.abs(raw) < .06
-  const direction = held ? previous.direction : proposed
-  const s = held ? 0 : direction * Math.max(.01, Math.abs(raw))
-  return { version: r === null ? 'B' : 'A', m, r, s, direction, probability: 1 / (1 + exp(-Math.abs(s))) }
+  const memory = previous?.memory || previous?.direction
+  const held = !reset && memory && Math.sign(raw) !== memory && Math.abs(raw) < .06
+  const direction = held ? 0 : Math.sign(raw) || 0
+  const s = direction * Math.max(.01, Math.abs(raw))
+  return { version: r === null ? 'B' : 'A', m, r, s, memory: direction || memory || 0, direction,
+    probability: direction ? 1 / (1 + exp(-Math.abs(s))) : null }
 }
 
 // 将对数距离都除以 σ，漂移与波动也同样缩放，数值不受币价大小影响。
@@ -221,40 +222,47 @@ function pathPoint(point, side, step, price) {
   const { price: p, touched, source = '价位', amounts: money = amounts(), switched } =
     typeof point === 'number' ? { price: point } : point
   return { side, step, price: p, ...(switched ? { switched } : {}),
+    pickedAt: point.pickedAt ?? null, sources: point.sources ?? null, kind: point.kind ?? null,
     change: p / price - 1, touched: Boolean(touched || side * (price - p) >= 0), source, amounts: money }
 }
 
-export function table({ price, sigma, s, up, down, direction = Math.sign(s) || 1, phase = nextPhase(null,price,0,sigma) }) {
+export function table({ price, sigma, s, up, down, direction = Math.sign(s), phase = nextPhase(null,price,0,sigma) }) {
   const sides = [up, down].map((points, i) => points.map((p, k) => pathPoint(p, i ? -1 : 1, k + 1, price)))
+  // 已触及未确认的行继续展示，边界顺延到第一行未触及的价位。
+  const open = sides.map(rows => rows.filter(r => !r.touched))
+  const bounds = open.map((rows,i) => rows[0] ?? { side: i ? -1 : 1,
+    price: shifted(price, (i ? -1 : 1) * 1.05 * sigma) })
   function chances(bias) {
     return sides.map((rows, i) => {
-      const opposite = sides[1 - i][0]
+      const opposite = bounds[1 - i]
       const b = distance(opposite.price, price, opposite.side) / sigma
-      return rows.map(row => {
-        if (opposite.touched) return { f: 0 }
-        if (row.touched) return { f: 1 }
-        return passage(distance(row.price, price, row.side) / sigma, b, bias * row.side)
-      })
+      const odds = row => passage(distance(row.price, price, row.side) / sigma, b, bias * row.side)
+      const byRow = rows.map(row => row.touched ? null : odds(row))
+      const first = byRow.find(Boolean) ?? odds(bounds[i])
+      const second = byRow.filter(Boolean)[1] ?? odds({ ...bounds[i],
+        price: shifted(bounds[i].price, bounds[i].side * 1.05 * sigma) })
+      return { byRow, first: first.f, second: second.f }
     })
   }
   const stats = chances(s), neutral = s === 0 ? stats : chances(0)
-  const z = stats[0][0].f + stats[1][0].f
-  const z0 = neutral[0][0].f + neutral[1][0].f
+  const z = stats[0].first + stats[1].first
+  const z0 = neutral[0].first + neutral[1].first
   for (const [i, rows] of sides.entries()) {
     rows.forEach((row, k) => {
-      const { f, quantile } = stats[i][k]
+      const { f, quantile } = stats[i].byRow[k] ?? {}
       row.probability = quantile && z > 0 ? bounded(f / z) : null
-      row.neutral = quantile && z0 > 0 ? bounded(neutral[i][k].f / z0) : null
+      row.neutral = quantile && z0 > 0 ? bounded(neutral[i].byRow[k].f / z0) : null
       row.units = quantile ? quantile(.5) : null
     })
   }
   const [u, d] = stats
-  const routes = z > 0 ? [u[1].f, u[0].f - u[1].f, d[0].f - d[1].f, d[1].f].map(x => bounded(x / z))
+  const routes = z > 0 ? [u.second, u.first - u.second, d.first - d.second, d.second].map(x => bounded(x / z))
     : [null, null, null, null]
   const now = { side: 0, step: 0, price, change: 0, touched: false, source: '现价', amounts: amounts(), probability: 1, neutral: 1, units: 0 }
   for (const row of phaseRows(phase, price, sigma)) sides[row.side === 1 ? 0 : 1].push(row)
   const rows = [...sides[0].reverse(), now, ...sides[1]]
-  return { rows, routes, z, miss: rows[3].touched && rows[5].touched ? null : bounded(1 - z), invalid: Math.round(shifted(price, -2 * direction * sigma)) }
+  return { rows, routes, bounds: bounds.map(r=>r.price), z, miss: bounded(1 - z),
+    invalid: direction ? Math.round(shifted(price, -2 * direction * sigma)) : null }
 }
 
 export function sweep(points, high, low) {
@@ -335,26 +343,31 @@ function references(daily) {
   return refs
 }
 
-function chooseStep(anchor, side, sigma, tick, points, threshold, refs, held) {
+function chooseStep(anchor, side, sigma, tick, points, thresholds, refs, time, sources) {
   const cells = Array.from({ length: 4 }, amounts)
-  const logs = [0, 0, 0, 0]
+  const logs = Array.from({ length: 4 }, amounts)
   for (const p of points) {
     const d = distance(p.price, anchor, side) / sigma
     if (d < .6 - 1e-12 || d > 1.5 + 1e-12) continue
     const i = Math.min(3, Math.floor((d - .6 + 1e-12) / .225))
     cells[i][p.kind] += p.usd
-    logs[i] += p.usd * ln(p.price)
+    logs[i][p.kind] += p.usd * ln(p.price)
   }
-  // 保留价位时按原来的格子更新金额，不能把旧持仓和旧借款冒充本次快照。
-  if (held) return { ...held, cells, amounts: cells[held.chosen] ?? amounts(), threshold }
-  const best = cells.reduce((index, cell, i) => total(cell) > total(cells[index]) ? i : index, 0)
-  const largest = total(cells[best])
-  let source, price, money = amounts(), chosen = null
-  if (largest > 0 && largest >= threshold) {
-    price = exp(logs[best] / largest)
-    money = cells[best]
-    chosen = best
-    source = '被迫成交'
+  // 各列只和本列比较。每列最厚的一格过线后，取离起算价最近的候选。
+  let source, price, kind = null, chosen = null
+  for (const name of kinds) {
+    const best = cells.reduce((j,c,i) => c[name] > cells[j][name] ? i : j, 0)
+    const size = cells[best][name]
+    if (!size || size < thresholds[name]) continue
+    const candidate = exp(logs[best][name] / size)
+    if (price == null || side * (candidate - price) < 0) {
+      price = candidate
+      chosen = best
+      kind = name
+    }
+  }
+  if (kind) {
+    source = { estimate:'合约估算', whale:'链上大户', loan:'借贷清算' }[kind]
   } else {
     let near = Infinity
     for (const ref of refs) {
@@ -373,7 +386,9 @@ function chooseStep(anchor, side, sigma, tick, points, threshold, refs, held) {
   price = Math.round(price / tick) * tick
   // 极小波动时，舍入不能令两格重叠。
   if (side * (price - anchor) <= 0) price = (side > 0 ? Math.floor(anchor / tick) + 1 : Math.ceil(anchor / tick) - 1) * tick
-  return { price, source, amounts: money, cells, chosen, anchor, sigma, threshold, touched: false }
+  const money = Object.fromEntries(kinds.map(k => [k, sources && !sources[k] ? null : cells[chosen]?.[k] ?? null]))
+  return { price, source, kind, amounts: money, cells, chosen, anchor, sigma, pickedAt: time,
+    sources, mark: kind ? logs[chosen][kind] : null, touched: false }
 }
 
 function ladder(previous, side, ctx) {
@@ -398,20 +413,22 @@ function ladder(previous, side, ctx) {
       return value
     })
   }
+  // 锁定价位也锁定原始格子、金额和时间。过期来源不能为新判断定价。
   if (event === 'tick') return result
-  let sum = 0
+  const expired = result.findIndex(p=>p.kind && p.sources &&
+    (!ctx.sources?.[p.kind] || ctx.time-p.sources[p.kind] >= (p.kind==='estimate'?75*M:4*HOUR)))
+  if (expired >= 0) result.splice(expired)
+  if (result.length === 3) return markChanges()
+  const thresholds = amounts()
   const eligible = points.filter(p => {
-    if (p.side !== side || !positive(p.price) || !positive(p.usd) || !['estimate', 'whale', 'loan'].includes(p.kind)) return false
+    if (p.side !== side || !positive(p.price) || !positive(p.usd) || !kinds.includes(p.kind)) return false
     const d = distance(p.price, price, side) / sigma
-    if (d >= .6 - 1e-12 && d <= 4.5 + 1e-12) sum += p.usd
+    if (d >= .6 - 1e-12 && d <= 4.5 + 1e-12) thresholds[p.kind] += p.usd
     return d > 0
   })
-  const threshold = 1.2 * sum * .225 / (4.5 - .6)
-  for (const [i,p] of result.entries()) {
-    result[i] = chooseStep(p.anchor, side, p.sigma, tick, eligible, threshold, refs, p)
-  }
+  for (const k of kinds) thresholds[k] *= 1.2 * .225 / (4.5 - .6)
   while (result.length < 3) {
-    result.push(chooseStep(last(result)?.price ?? price, side, sigma, tick, eligible, threshold, refs))
+    result.push(chooseStep(last(result)?.price ?? price, side, sigma, tick, eligible, thresholds, refs, ctx.time, ctx.sources))
   }
   return markChanges()
 }
@@ -419,15 +436,15 @@ function ladder(previous, side, ctx) {
 // confirm 只在对应的 15 分钟、1 小时、4 小时收盘时传入。
 export function calculate({
   symbol, layer, price, time, bars = [], btcBars = [], btcPrice, daily = [], points = [], rank = null,
-  previous = null, observedPhase, hourly = [], minutes = [], version = 'A', high = price, low = price, confirm = null, reset = false
+  previous = null, observedPhase, sources = null, hourly = [], minutes = [], version = 'A', high = price, low = price, confirm = null, reset = false
 }) {
   const failed = { ok: false, symbol, layer, price, time, reason: '数据不够，不下结论' }
-  if (!WEIGHT[layer] || !positive(price) || bars.length < 181 || !positive(last(bars)?.c)) return failed
+  if (!Object.hasOwn(WEIGHT,layer) || !positive(price) || bars.length < 181 || !positive(last(bars)?.c)) return failed
   const old = previous?.ok && previous.layer === layer && previous.symbol === symbol ? previous : null
   high = Math.max(price, positive(high) ? high : price)
   low = Math.min(price, positive(low) ? low : price)
   const oldInvalid = old && Math.round(old.invalid)
-  const invalidated = old && (old.direction > 0 ? low <= oldInvalid : high >= oldInvalid)
+  const invalidated = old?.direction && (old.direction > 0 ? low <= oldInvalid : high >= oldInvalid)
   const closed = old && last(bars).t !== old.lastBar.t
   const broken = (p, side) => distance(side === 1 ? high : low, p.price, side) >= (.5 - 1e-12) * old.sigma ||
     (positive(confirm) && distance(confirm, p.price, side) >= (.1 - 1e-12) * old.sigma)
@@ -435,8 +452,8 @@ export function calculate({
     broken(old.up[0], 1) || broken(old.down[0], -1) ? 'break' : 'tick'
   let state
   if (event === 'tick') {
-    const { at, version, direction, probability, s, sigma, m, r, lastBar } = old
-    state = { at, version, direction, probability, s, sigma, m, r, lastBar }
+    const { at, version, direction, probability, s, sigma, m, r, lastBar, memory } = old
+    state = { at, version, direction, probability, s, sigma, m, r, lastBar, memory }
   } else {
     const partial = !closed && (event === 'invalid' || event === 'break')
     const interval = span[layer]
@@ -452,14 +469,14 @@ export function calculate({
     state = { at: time, ...next, sigma: own.sigma, lastBar: last(bars) }
   }
   const ctx = {
-    price, time, closed, sigma: state.sigma, tick: coins[symbol] ?? 1,
+    price, time, closed, sources, sigma: state.sigma, tick: coins[symbol] ?? 1,
     points, refs: event === 'tick' ? [] : references(daily), confirm, high, low, oldSigma: old?.sigma, event
   }
   const up = ladder(old?.up ?? [], 1, ctx), down = ladder(old?.down ?? [], -1, ctx)
   if (!positive(down[2].price)) return failed
   const phase = observedPhase ?? phaseAt(old, bars, span[layer], price, high, low, time, state.sigma, hourly, minutes)
   const result = table({ phase, price, sigma: state.sigma, s: state.s, direction: state.direction, up, down })
-  if (old && event !== 'invalid' && old.direction === state.direction) {
+  if (old && state.direction && event !== 'invalid' && old.direction === state.direction) {
     result.invalid = closed ? (state.direction > 0 ? Math.max : Math.min)(oldInvalid, result.invalid) : oldInvalid
   }
   // 比较相邻分钟，逐笔推送时也保留上一分钟末的参照。换档本身在对应一格说明。
@@ -558,8 +575,8 @@ function scoreRow(previous, row, d, minute) {
     } else {
       state.pending = {
         t: minute.t, expires: minute.t + 30 * 6 * span[d.layer], price: row.price, side: row.side,
-        probability: row.probability, first: d.rows[row.side > 0 ? 3 : 5].price,
-        opposite: d.rows[row.side > 0 ? 5 : 3].price, firstHit: d.rows[row.side > 0 ? 3 : 5].touched
+        probability: row.probability, first: d.bounds[row.side > 0 ? 0 : 1],
+        opposite: d.bounds[row.side > 0 ? 1 : 0], firstHit: false
       }
     }
   }
@@ -593,6 +610,7 @@ export function score(previous, decision, minute, includeRows = true) {
     state.rows = rows.map((_, i) => scoreRow(previous?.rows?.[i], active?.rows?.[i], active, minute))
   }
   if (!active) return state
+  if (!active.direction || active.s === 0) return state
   if (!state.pending) state.pending = forecast(active, minute.t)
   if (state.invested) state.wealth *= active.price / state.lastPrice
   if (state.invested !== (active.direction > 0)) {
@@ -635,7 +653,7 @@ function pairScores(state, a, b, minute) {
       }
     }
   }
-  if (a && b) {
+  if (a?.direction && b?.direction && a.s !== 0 && b.s !== 0) {
     const first = forecast(a, minute.t), second = forecast(b, minute.t)
     if (sameTargets(first, second)) state.waiting = { a: first, b: second }
   }

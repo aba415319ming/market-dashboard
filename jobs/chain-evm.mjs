@@ -20,9 +20,9 @@ export async function rpc(method, params = [], budget) {
   if (method==='eth_getBlockByNumber' && !['latest','finalized'].includes(filter) &&
       !(Number.isSafeInteger(first) && first>=FIRST)) throw Error('超出允许读取的区块范围')
   const body = JSON.stringify({jsonrpc:'2.0',id:1,method,params})
-  const endpoints = logs && blocks<=100 ? [dRPC,publicNode,flashbots] : [publicNode,dRPC,flashbots]
+  const endpoints = !logs ? [publicNode,dRPC,flashbots] :
+    blocks<=100 ? [dRPC,publicNode,flashbots] : [flashbots,publicNode]
   for (const endpoint of endpoints) {
-    if (endpoint===dRPC && blocks>100) continue
     budget?.throwIfAborted()
     try {
       const timeout = AbortSignal.timeout(budget ? 3500 : 15000)
@@ -198,7 +198,7 @@ async function positions(block,pool,accounts,assets) {
 export function liquidation(a, prices) {
   if (a.incomplete || !(a.debt>100000)) return null
   let fixed = 0, moving = 0, debt = 0, collateral = 0, suppliedETH = 0, borrowedETH = 0
-  const adjusted = {BTC:0,ETH:0}
+  const adjusted = {BTC:0,ETH:0}, borrowed = {BTC:0,ETH:0}
   for (const p of a.parts) {
     const delta = p.collateral ? p.value * p.lt : -p.value
     if (p.coin) moving += delta
@@ -209,6 +209,7 @@ export function liquidation(a, prices) {
       if (p.coin==='ETH') suppliedETH += p.value
     } else {
       debt += p.value
+      if (p.coin) borrowed[p.coin] += p.value
       if (p.coin==='ETH') borrowedETH += p.value
     }
   }
@@ -220,7 +221,8 @@ export function liquidation(a, prices) {
   const side = moving>0 && k>0 && k<1 ? -1 : moving<0 && k>1 ? 1 : 0
   if (!side) return result
   for (const coin of ['BTC','ETH']) {
-    const usd = a.debt * 0.5 * adjusted[coin] / collateral
+    // 跌时按被扣的抵押品分配。涨时清算人要买回债务币，以触发价计算待还的一半。
+    const usd = side>0 ? borrowed[coin] * k * .5 : a.debt * .5 * adjusted[coin] / collateral
     if (prices[coin]>0 && usd>0) result.points.push({coin,kind:'loan',side,price:prices[coin]*k,usd})
   }
   return result

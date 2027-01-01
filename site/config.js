@@ -1,4 +1,4 @@
-export const ALGORITHM_VERSION = 3
+export const ALGORITHM_VERSION = 4
 export const coins = {BTC:50, ETH:1}
 export const layers = {'1d':'大','4h':'中','1h':'小'}
 export const H=3600000, M=60000, D=24*H
@@ -11,7 +11,7 @@ export const pct = (v,d=0,signed=false) => Number.isFinite(v) ? (signed&&v>0?'+'
 export const priceText = (v,symbol) => number(v, symbol==='BTC'?1:2)
 export const sideLabel = d => d>0?'偏上':'偏下'
 export const rowNames = ['阶段顶','第三步','第二步','第一步','现价','第一步','第二步','第三步','阶段底']
-export const routeNames = ['一直涨','先涨后跌','先跌后涨','一直跌']
+export const routeNames = ['先到上面再往上','先到上面又回头','先到下面再往下','先到下面又回头']
 export function duration(units,layer) {
   if(!Number.isFinite(units))return '—'
   const hours=units*span[layer]*6/H

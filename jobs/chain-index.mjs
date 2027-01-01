@@ -150,3 +150,60 @@ export async function borrowers(previous, now, rpc) {
   if(!index.first)return null
   return {...index,Aave:[...lists.Aave],Spark:[...lists.Spark]}
 }
+
+// https://docs.flashbots.net/flashbots-protect/ratelimiting
+// Only public block cursors and counts survive the run. Rebuild the roster in
+// memory on valuation runs. Read backwards so a failure leaves a contiguous tail.
+export async function rebuild(previous, now, rpc, spacing = 560) {
+  const {setTimeout:wait} = await import('node:timers/promises')
+  const head=Number((await rpc('eth_getBlockByNumber',['finalized',false])).number)
+  assertRange(FIRST,head)
+  const initial=Array.isArray(previous?.Aave)&&Array.isArray(previous?.Spark)
+  const base=initial ? await borrowers({...previous,scanHour:null},now,rpc) : null
+  if(initial && base.last<head)throw Error('新块未追齐')
+  const lists={Aave:new Set(base?.Aave),Spark:new Set(base?.Spark)}
+  const target=initial ? Math.max(FIRST,previous.first-50000) : FIRST
+  let first=base?.first??head+1, since=base?.since, slot=0
+  const signal=AbortSignal.timeout(24*60000)
+  async function page(start,end) {
+    assertRange(start,end)
+    for(let trial=0;trial<4;trial++) {
+      if(signal.aborted)return
+      const when=Math.max(Date.now(),slot)
+      slot=when+spacing
+      if(when>Date.now())await wait(when-Date.now())
+      try {
+        const chunk={Aave:new Set(),Spark:new Set()}
+        // Some public archive nodes report pruned history. The last attempt
+        // uses only 100-block reads supported by the independent dRPC node.
+        const step=trial<3 ? BATCH : 100
+        for(let a=start;a<=end;a+=step) {
+          const logs=await eventLogs(a,Math.min(end,a+step-1),rpc,signal)
+          for(const log of logs)recordBorrow(chunk,log)
+        }
+        return {start,chunk}
+      } catch { /* only merge whole pages */ }
+    }
+  }
+  while(first>target&&!signal.aborted) {
+    const jobs=[]
+    for(let end=first-1;end>=target&&jobs.length<6;end-=BATCH){
+      jobs.push(page(Math.max(target,end-BATCH+1),end))
+    }
+    const pages=await Promise.all(jobs)
+    for(const part of pages) {
+      if(!part)break
+      for(const name of Object.keys(lists))for(const user of part.chunk[name])lists[name].add(user)
+      first=part.start
+    }
+    if(pages.some(p=>!p))break
+  }
+  if(first>head)throw Error('没有连续的借贷名单')
+  if(first!==base?.first){
+    const block=await rpc('eth_getBlockByNumber',[hex(first),false])
+    since=Number(block.timestamp)*1000
+    if(Number(block.number)!==first||!Number.isSafeInteger(since)||since<firstLive)throw Error('起点时间无效')
+  }
+  return {first,last:head,since,scanHour:Math.floor(now/H),backfillFailed:first>target,forwardFailed:false,
+    Aave:[...lists.Aave],Spark:[...lists.Spark]}
+}
