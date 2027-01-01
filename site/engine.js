@@ -33,9 +33,11 @@ export function update(state,btc,layer,{high,low,confirm,minutes,web=false}={}) 
   state.book[layer]=next
   return d
 }
+// 汇总的最早行情用于判断是否过期。仓位批次按实际估值时间识别。
+export const batchTime=item=>item?.valuedAt??item?.at
 export function sourceTimes(m,now) {
   const valid=(t,ttl)=>t&&t<=now&&now-t<ttl?t:null
-  return {estimate:m.oiReady===false||m.oiTime<Math.floor(now/H)*H?null:valid(m.oiTime,H),whale:valid(m.whales?.at,4*H),loan:valid(m.loans?.at,4*H)}
+  return {estimate:m.oiReady===false||m.oiTime<Math.floor(now/H)*H?null:valid(m.oiTime,H),whale:valid(m.whales?.at,4*H),loan:batchTime(m.loans)>now?null:valid(m.loans?.at,4*H)}
 }
 // 先完成分钟回放，再引入此刻公布的持仓。没有本小时完整路径就不能还原哪些仓位已扫过。
 export function refreshInterest(m,input,minutes,now){
@@ -60,7 +62,7 @@ export function advance(state,btc,opts={}) {
   const {high=state.price,low=state.price}=opts
   if(state.spread>.005||Math.abs((state.usdt?.price??1)-1)>.01)return
   const times=sourceTimes(state,state.time)
-  const future={estimate:state.oiTime>state.time,whale:state.whales?.at>state.time,loan:state.loans?.at>state.time}
+  const future={estimate:state.oiTime>state.time,whale:state.whales?.at>state.time,loan:batchTime(state.loans)>state.time}
   const waiting=Object.values(future).some(Boolean)?state.points?.filter(p=>future[p.kind]):null
   state.points=sweep((state.points??[]).filter(p=>times[p.kind]),high,low)
   for(const layer of Object.keys(layers)) {
@@ -167,9 +169,9 @@ export function baseline(current,incoming){
   }
   for(const k of ['time','price','source','bars','spike','cursor','spread','checked','stale','partial','live'])result[k]=current[k]
   result.points=incoming.points.filter(p=>p.kind==='estimate'?result.oiTime!==current.oiTime||result.oiReady!==current.oiReady:
-    incoming[p.kind+'s']?.at!==current[p.kind+'s']?.at)
+    batchTime(incoming[p.kind+'s'])!==batchTime(current[p.kind+'s']))
     .concat(current.points.filter(p=>p.kind==='estimate'?result.oiTime===current.oiTime&&result.oiReady===current.oiReady:
-      incoming[p.kind+'s']?.at===current[p.kind+'s']?.at))
+      batchTime(incoming[p.kind+'s'])===batchTime(current[p.kind+'s'])))
   result.points=sweep(result.points,current.price,current.price)
   return result
 }

@@ -1,5 +1,5 @@
 import {coins,H,M,layers,ALGORITHM_VERSION} from '../site/config.js'
-import {advance,selected,status,history,changed,replayMinutes} from '../site/engine.js'
+import {advance,batchTime,selected,status,history,changed,replayMinutes} from '../site/engine.js'
 import {estimateLiquidations,sweep} from '../site/rules.js'
 import {entry} from './report.mjs'
 const keys=Object.keys(layers)
@@ -79,9 +79,9 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     const m=snapshot.coins[symbol]={...meta,symbol,versions,snapshotAt:generated,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
       cursor,gap,spike:base?.spike,whales:onchain.whales??null,loans:onchain.loans??null,flows:onchain.flows??null,
       points:(market.oiReady===false?[]:estimateLiquidations(oi)).concat(onchain.points??[])}
-    const since={estimate:Math.floor(end/H)*H,whale:m.whales?.at,loan:m.loans?.at}
+    const since={estimate:Math.floor(end/H)*H,whale:m.whales?.at,loan:batchTime(m.loans)}
     for(const kind of Object.keys(since)){
-      if(old&&(kind==='estimate'?old.oiTime===m.oiTime&&old.oiReady===m.oiReady:m[kind+'s']&&m[kind+'s'].at===old[kind+'s']?.at)){
+      if(old&&(kind==='estimate'?old.oiTime===m.oiTime&&old.oiReady===m.oiReady:since[kind]&&since[kind]===batchTime(old[kind+'s']))){
         m.points=m.points.filter(p=>p.kind!==kind).concat(base.points.filter(p=>p.kind===kind))
       }else{
         const rows=bars['1m'].filter(b=>b.t>=since[kind])
@@ -111,7 +111,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     const sample={t:generated,meta:{r:m.r,ratioTime:m.ratioTime,ratioSource:m.ratioSource,whales:m.whales,loans:m.loans,
       oiTime:m.oiTime,oiReady:m.oiReady,oiSource:m.oiSource,oiChange:m.oiChange,funding:m.funding}}
     if(!old||m.oiTime!==old.oiTime||m.oiReady!==old.oiReady)sample.estimates=m.points.filter(p=>p.kind==='estimate')
-    if(!old||m.whales?.at!==old.whales?.at||m.loans?.at!==old.loans?.at)sample.points=m.points.filter(p=>p.kind!=='estimate')
+    if(!old||m.whales?.at!==old.whales?.at||batchTime(m.loans)!==batchTime(old.loans))sample.points=m.points.filter(p=>p.kind!=='estimate')
     if(sample.t>(fixed?.cursor??0)&&!next.saved[symbol].some(item=>item.t===sample.t))next.saved[symbol].push(sample)
   }
   ledger.sort((a,b)=>a.t-b.t)

@@ -144,7 +144,7 @@ test('链上全断时旧时段不沿用，四小时内复用同一时段的标�
   const stale={whales:expired,loans:{...expired,loopCount:0},points:[{kind:'loan',usd:5000}]}
   stale.loans.large=[]
   stale.loans.pools=[{protocol:'Aave v3'}]
-  const previous={BTC:stale,ETH:stale,state:{index:cursor()}}
+  const previous={BTC:{...stale,loans:{...stale.loans,reference:{}}},ETH:{...stale,loans:{...stale.loans,reference:{}}},state:{index:cursor()}}
   const current=await collectChain({now,prices,previous})
   assert.deepEqual(current.BTC,{points:[],whales:null,loans:null,flows:null})
   const recent=await collectChain({now:expired.at,prices,previous})
@@ -155,7 +155,7 @@ test('链上全断时旧时段不沿用，四小时内复用同一时段的标�
 test('小时内同一份余额、四小时内同一轮已补齐名单及估值直接复用',async t=>{
   const api=t.mock.method(globalThis,'fetch',async()=>{throw Error('不应请求')})
   const at=now-100
-  const saved={whales:{at},loans:{at,large:[],pools:[{protocol:'Aave v3'}]},points:[]}
+  const saved={whales:{at},loans:{at,reference:{},large:[],pools:[{protocol:'Aave v3'}]},points:[]}
   const previous={BTC:{...saved,flows:{at,balance:1}},ETH:{...saved,flows:{at,balance:2}},
     state:{index:cursor(),exchange:{stamp:'20261231'},history:{BTC:[{at,balance:1}],ETH:[{at,balance:2}]}}}
   const next=await collectChain({now,prices,previous})
@@ -179,7 +179,7 @@ test('押稳定币借 ETH 或 BTC，涨到阈值时按待归还的债务币计�
 })
 
 test('只有汇总结果和扫描进度离开采集器，循环借贷只在以太坊呈现',async t=>{
-  const saved={whales:{at:now},loans:{at:now,large:[],pools:[{protocol:'Aave v3'}]},points:[]}
+  const saved={whales:{at:now},loans:{at:now,reference:{},large:[],pools:[{protocol:'Aave v3'}]},points:[]}
   const previous={BTC:saved,ETH:saved,state:{
     leaders:{at:now,addresses:[account(7)]},index:{...cursor(),scanHour:Math.floor(now/H)},
     exchange:{at:now,BTC:[account(6)],ETH:[account(5)]},history:{BTC:[{at:now,balance:1}],ETH:[{at:now,balance:5}]}
@@ -243,14 +243,14 @@ test('Morpho 用最小单位和 1e36 的预言机精度，涨清、跌清和已�
   assert.deepEqual(bluePoint({...market,lltv:.49}),{activeUSD:150000})
 })
 
-test('两千万门槛按币、链、协议、方向及固定价档单独合并，不泄露仓位',()=>{
+test('两千万门槛按币、链、协议、方向及相邻价格单独合并，不泄露仓位',()=>{
   const p={coin:'ETH',price:1471,fullPrice:1397,side:-1,usd:6000000,collateralUSD:15000000,debtUSD:10000000}
   const report={protocol:'Aave v3',chain:'Ethereum',points:[p]}
   const extra=(values)=>({...p,...values})
   const summaries=largeLoans([report,{...report,points:[extra({price:1473,fullPrice:1399}),
-    extra({price:1477}),extra({coin:'BTC'}),extra({side:1})]},
+    extra({price:1494}),extra({coin:'BTC'}),extra({side:1})]},
     {...report,chain:'Base'}, {...report,protocol:'Morpho'}],'ETH',now)
-  assert.deepEqual(summaries,[{protocol:'Aave v3',chain:'Ethereum',band:1470,price:1472,fullPrice:1398,
+  assert.deepEqual(summaries,[{protocol:'Aave v3',chain:'Ethereum',low:1470,high:1480,price:1472,fullPrice:1398,
     debtUSD:20000000,collateralUSD:30000000,usd:12000000,side:-1,count:2,at:now}])
 })
 
@@ -279,7 +279,7 @@ test('Read API 两链分页、同户去重，市场比价从链上读，接口�
     if(!u.pathname.endsWith('/borrow-positions'))throw Error('接口不符')
     const last=u.searchParams.has('cursor')
     return Response.json({cursor:last?null:'page2',last_indexed_block:FIRST+10,data:(last?[1,2]:[1]).map(i=>({
-      borrower_address:account(i),market_id,chain_id,borrow_assets:'150000000000',collateral_assets:'150000000000000000000'
+      borrower_address:account(i),market_id,chain_id,borrow_assets:i===1?'150000000000':'50000000000',collateral_assets:'150000000000000000000'
     }))})
   })
   const result=await morpho(prices)
@@ -288,4 +288,24 @@ test('Read API 两链分页、同户去重，市场比价从链上读，接口�
   assert.equal(calls.length,8)
   assert.ok(calls.every(u=>u.startsWith('https://api.morpho.org/v0/')))
   assert.doesNotMatch(JSON.stringify(result),/0x[a-f0-9]{40}/i)
+})
+
+test('跨两格的两千万借贷不能被边界切掉，也不重复算重叠区间',()=>{
+  const points=[44020,43725,43225,43224,42724].map((price,i)=>({price,side:-1,coin:'BTC',fullPrice:price,
+    debtUSD:i?10000000:500000,collateralUSD:18000000,usd:9000000}))
+  const report={points,chain:'Base',protocol:'Morpho',at:now}
+  const rows=largeLoans([report],'BTC',now)
+  assert.deepEqual(rows.map(r=>[r.count,r.low,r.high,r.debtUSD]),[[2,43200,43800,20000000],[2,42700,43300,20000000]])
+  assert.deepEqual(largeLoans([{...report,points:points.toReversed()}],'BTC',now),rows)
+})
+
+test('固定核对区间只统计圈内同链借款，小额一起计入，和大额清单独立',()=>{
+  const row=(price,debtUSD)=>({price,side:-1,coin:'BTC',usd:debtUSD,collateralUSD:debtUSD*1.4,debtUSD})
+  const source={protocol:'Morpho',chain:'Base',points:[row(43299,15000000),row(43300,50000),row(43800,3000000)]}
+  const reports=[source,{...source,chain:'Ethereum'}]
+  const summary=loanSummary({at:now,index:cursor(),reports},'BTC',prices)
+  assert.equal(summary.reference.count,2)
+  assert.equal(summary.reference.debtUSD,3100000)
+  assert.equal(summary.large.length,0)
+  assert.equal(summary.down,36100000)
 })

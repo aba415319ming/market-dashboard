@@ -145,32 +145,61 @@ async function flows(previous,now) {
   return out
 }
 
-// Only grouped totals leave memory. Price bands have fixed widths independent of spot.
-// Report approximate totals, not individual balances or a list of positions.
+// 先按协议、链和方向隔开。每次选总债务最大的区间，再分别处理两侧。
+// 窗口依附实际触发价，避免同一堆被整百/整千边界截断。一笔只能进入一个公开合计。
+const widthFor=coin=>coin==='BTC'?500:10
 export function largeLoans(reports,coin,at) {
-  const width=coin==='BTC'?500:10
-  const groups=new Map()
-  for(const {protocol,chain,points,at:time} of reports)for(const p of points) {
+  const width=widthFor(coin),groups=new Map(),out=[]
+  for(const {protocol,chain,points,at:time} of reports)for(const p of points){
     if(p.coin!==coin||!(p.debtUSD>0&&p.collateralUSD>0&&p.price>0))continue
-    const band=Math.round(p.price/width)*width
-    const key=[chain,protocol,p.side,band].join('/')
-    const row=groups.get(key)??{chain,protocol,side:p.side,at:time??at,band,count:0,
-      price:0,fullPrice:0,debtUSD:0,collateralUSD:0,usd:0}
-    row.count++
-    row.price+=p.price*p.debtUSD
-    row.fullPrice=row.fullPrice===null||!(p.fullPrice>0)?null:row.fullPrice+p.fullPrice*p.debtUSD
-    row.debtUSD+=p.debtUSD
-    row.collateralUSD+=p.collateralUSD
-    row.usd+=p.usd
-    groups.set(key,row)
+    const key=[chain,protocol,p.side].join('/')
+    if(!groups.has(key))groups.set(key,{protocol,chain,side:p.side,rows:[]})
+    groups.get(key).rows.push({...p,at:p.at??time??at})
   }
-  return Array.from(groups.values()).filter(g=>g.debtUSD>=20000000).map(g=>{
-    const unit=g.count>1 ? 100000 : 1000000
-    const round=x=>Math.round(x/unit)*unit
-    const price=p=>g.count>1 ? Math.round(p/g.debtUSD) : Math.round(p/g.debtUSD/width)*width
-    return {...g,price:price(g.price),fullPrice:g.fullPrice===null?null:price(g.fullPrice),
-      collateralUSD:round(g.collateralUSD),debtUSD:round(g.debtUSD),usd:round(g.usd)}
-  }).sort((a,b)=>b.price-a.price)
+  for(const {protocol,chain,side,rows} of groups.values()){
+    rows.sort((a,b)=>side*(a.price-b.price))
+    const pending=[[0,rows.length]]
+    while(pending.length){
+      const [start,end]=pending.pop()
+      let from,to,debt=0,totalUSD=0
+      for(let left=start,right=start;left<end;left++){
+        while(right<end&&Math.abs(rows[right].price-rows[left].price)<=width)totalUSD+=rows[right++].debtUSD
+        if(totalUSD>debt){from=left;to=right;debt=totalUSD}
+        totalUSD-=rows[left].debtUSD
+      }
+      if(debt<20000000)continue
+      if(start<from)pending.push([start,from])
+      if(to<end)pending.push([to,end])
+      const cluster=rows.slice(from,to)
+      const count=cluster.length,unit=count>1?100000:1000000
+      const total=key=>Math.round(sum(cluster,key)/unit)*unit
+      const weighted=key=>{
+        const precision=count>1?1:width
+        return Math.round(cluster.reduce((n,p)=>n+p[key]*p.debtUSD,0)/debt/precision)*precision
+      }
+      const tick=coin==='BTC'?100:10
+      const price=weighted('price')
+      const low=count===1?price:Math.floor(Math.min(rows[from].price,rows[to-1].price)/tick)*tick
+      const high=count===1?price:Math.ceil(Math.max(rows[from].price,rows[to-1].price)/tick)*tick
+      out.push({protocol,chain,side,count,low,high,price,at:Math.min(...cluster.map(p=>p.at)),
+        fullPrice:cluster.every(p=>p.fullPrice>0)?weighted('fullPrice'):null,
+        debtUSD:total('debtUSD'),collateralUSD:total('collateralUSD'),usd:total('usd')})
+    }
+  }
+  return out.sort((a,b)=>b.price-a.price)
+}
+
+// 固定核对区间只显示匿名合计，不参与分组、方向或定价。
+function referenceBand(reports,coin,at) {
+  const [protocol,chain,low,high]=coin==='BTC'?['Morpho','Base',43300,43800]:['Aave v3','Ethereum',1460,1480]
+  const source=reports.find(p=>p.protocol===protocol&&p.chain===chain&&!p.error)
+  const base={protocol,chain,low,high,at:source?.at??(source?at:null)}
+  if(!source)return base
+  const rows=source.points.filter(p=>p.coin===coin&&p.side===-1&&p.price>=low&&p.price<=high)
+  const count=rows.length
+  if(count<2)return {...base,insufficient:true}
+  const rounded=key=>Math.round(sum(rows,key)/100000)*100000
+  return {...base,count,debtUSD:rounded('debtUSD'),collateralUSD:rounded('collateralUSD')}
 }
 
 export function loanSummary(loan,coin,prices) {
@@ -192,7 +221,7 @@ export function loanSummary(loan,coin,prices) {
     count:sum(pools,'count'),checked:sum(pools.filter(p=>p.protocol!=='Morpho'),'checked'),
     total:sum(pools.filter(p=>p.protocol!=='Morpho'),'total'),
     activeUSD:sum(pools,'activeUSD'),...(coin==='ETH'&&loop.length>0&&{loopUSD:sum(loop,'loopUSD'),loopCount:sum(loop,'loopCount')}),
-    ...amounts,large:largeLoans(loan.reports,coin,loan.at),points
+    ...amounts,reference:referenceBand(loan.reports,coin,loan.at),large:largeLoans(loan.reports,coin,loan.at),points
   }
 }
 
@@ -210,7 +239,7 @@ export async function collectChain({now,prices,previous}) {
   })
   const freshWhales = due('whales')
   const old=state.index
-  const freshLoans = due('loans') || !previous?.ETH?.loans?.large || old?.first!==FIRST ||
+  const freshLoans = due('loans') || coins.some(c=>!previous?.[c]?.loans?.reference) || old?.first!==FIRST ||
     old.backfillFailed || old.forwardFailed || !previous.ETH.loans.pools?.some(p=>p.protocol==='Aave v3'&&!p.error)
   const freshFlow = !coins.every(c=>inPeriod(previous?.[c]?.flows?.at,now,HOUR))
   const directory = freshWhales ? leaders(now).catch(()=>null) : Promise.resolve(null)
