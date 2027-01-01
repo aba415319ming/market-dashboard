@@ -1,9 +1,14 @@
-// node tests/replay.mjs 回放两次极端日。加 --interval 核对连续样本，加 --cost 核对扣费后收益。
+// node tests/replay.mjs 回放两次极端日。加 --interval 核对连续样本，加 --cost 核对第 3 版扣费后收益。
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { aggregate, archiveDay, archivedRange, replayInputs } from '../jobs/markets.mjs'
-import { calculate, estimateLiquidations, percentile, score, settle, sweep } from '../site/rules.js'
+import { calculate, estimateLiquidations, percentile, settle, sweep } from '../site/rules.js'
 import { hourlyHistory, fundingHistory, periods } from './history.mjs'
-import { triggerBar } from '../site/engine.js'
+import { triggerBar, sourceTimes } from '../site/engine.js'
 import { H, M, D, ALGORITHM_VERSION, jst, layers, sideLabel, span } from '../site/config.js'
 
 const continuous = process.argv.includes('--interval')
@@ -54,7 +59,9 @@ function updateInputs(ctx, i, time) {
     }
     ctx.rank = percentile(samples.map(x => x.ratio))
     // 只允许已收盘小时对应的持仓参与开仓，未发布的尾部不补。
-    ctx.points = oi.length ? estimateLiquidations(bars['1h'].slice(-720), oi.filter(x => x.t + H <= time && x.t >= time - 721 * H)) : []
+    const available = oi.filter(x => x.t + H <= time && x.t >= time - 721 * H)
+    ctx.oiTime = available.length ? available.at(-1).t + H : null
+    ctx.points = available.length ? estimateLiquidations(bars['1h'].slice(-720), available) : []
   }
 }
 
@@ -91,8 +98,9 @@ function evaluate(ctx, btc, time) {
   const { symbol, bars, runs, rank, price, points, minute } = ctx
   for (const run of runs) {
     const { layer, version, previous } = run
+    const sources = sourceTimes(ctx, time)
     const current = calculate({
-      symbol, layer, version, previous, time, price, points, rank,
+      symbol, layer, version, previous, time, price, points: sources.estimate ? points : [], sources, rank,
       bars: bars[layer], daily: bars['1d'], btcBars: btc.bars[layer], btcPrice: btc.price,
       high: minute?.h, low: minute?.l, confirm: time % intervals[layer] === 0 ? price : null
     })
@@ -108,8 +116,9 @@ function evaluate(ctx, btc, time) {
     assert.equal(current.version, version)
     assert.equal(current.rows.length, 9)
     assert.ok(current.rows.every(r => Number.isFinite(r.price) && (r.probability === null || r.probability >= 0 && r.probability <= 1)))
-    if (!previous) run.first = sideLabel(current.direction)
-    else if (previous.direction !== current.direction) run.flips.push(short(time) + ' ' + sideLabel(current.direction))
+    const label = current.direction ? sideLabel(current.direction) : layer === '4h' ? '看不出方向' : '只看远近'
+    if (!previous) run.first = label
+    else if (previous.direction !== current.direction) run.flips.push(short(time) + ' ' + label)
     if (current.event === 'invalid') run.resets++
     if (minute) run.count++
     run.previous = current
@@ -118,6 +127,7 @@ function evaluate(ctx, btc, time) {
       const a = runs.find(x => x.layer === layer && x.version === 'A')?.previous
       // 用开盘前的收盘价锁定本日第一对目标。
       ctx.scores[layer] = settle(ctx.scores[layer], a, current, ctx.raw ?? { t: time - M, h: price, l: price })
+      run.pending = !!ctx.scores[layer].b.pending
       const result = ctx.scores[layer].b.finished
       if (result) run.bull[result.side === 1 ? 'yes' : result.side === -1 ? 'no' : 'ties']++
       if (continuous) checkContinuation(run, current, ctx.raw, time)
@@ -157,12 +167,14 @@ function summary(markets) {
   function describe(runs, key) {
     const sum = field => runs.reduce((n, r) => n + r[key][field], 0)
     const n = sum('yes') + sum('no')
-    const pending = runs.filter(r => key === 'bull' ? r.count : r.target?.touched).length
+    const pending = runs.filter(r => key === 'bull' ? r.pending : r.target?.touched).length
     return sum('yes') + '/' + n + (n ? '（' + (100 * sum('yes') / n).toFixed(2) + '%）' : '') +
       '，同分钟双穿 ' + sum('ties') + '，期末待判 ' + pending + (key === 'bull' ? '' : '，到期未触及 ' + sum('untouched'))
   }
   function line(name, runs) {
-    console.log(name + '，一直看多 ' + describe(runs, 'bull') + '，到最厚档后继续 ' + describe(runs, 'continuation'))
+    const middle = runs.filter(r => r.layer === '4h')
+    const base = middle.length ? '中层已判样本中一直看多 ' + describe(middle, 'bull') : '只看远近，不判方向'
+    console.log(name + '，' + base + '，到最厚档后继续 ' + describe(runs, 'continuation'))
   }
   const all = markets.flatMap(m => m.runs)
   for (const market of markets) {
@@ -195,8 +207,25 @@ async function replay(day, days = 1) {
   } else for (const ctx of markets) report(ctx)
 }
 
+// 历史成绩用发布时的规则。只从本地指定提交读取，避免在 main 保留第二套算法。
+export const costCommit = '843c27d702910d88d5df89322c353e6e5388ed35'
+async function historicalRules() {
+  const dir = await mkdtemp(join(tmpdir(), 'market-history-'))
+  try {
+    for (const file of ['rules.js', 'config.js']) {
+      const source = execFileSync('git', ['show', costCommit + ':site/' + file])
+      await writeFile(join(dir, file), source)
+    }
+    const { ALGORITHM_VERSION } = await import(pathToFileURL(join(dir, 'config.js')))
+    assert.equal(ALGORITHM_VERSION, 3)
+    return await import(pathToFileURL(join(dir, 'rules.js')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 // 若一小时内上下都到过，回到这一小时开始前的判分状态，逐分钟核实先后。
-async function resolveHour(symbol, bar, before) {
+async function resolveHour(symbol, bar, before, score) {
   const day = new Date(bar.t).toISOString().slice(0, 10)
   const minutes = (await archiveDay(symbol, day)).filter(m => m.t >= bar.t && m.t < bar.t + H)
   assert.equal(minutes.length, 60)
@@ -224,7 +253,7 @@ function profit(result, rates) {
   return { gross, funding, net: gross - fee - funding }
 }
 
-async function trades(symbol, layer, market, bars, rates) {
+async function trades(symbol, layer, market, bars, rates, { calculate, score }) {
   const rows = [], width = span[layer] / H
   let current, state
   for (let i = 181 * width - 1; i < market[symbol].length; i++) {
@@ -244,12 +273,16 @@ async function trades(symbol, layer, market, bars, rates) {
     if (!state.finished) continue
     const hourTie = state.finished.side === 0
     if (hourTie) {
-      state = await resolveHour(symbol, raw, before)
+      state = await resolveHour(symbol, raw, before, score)
       console.log(symbol, layers[layer] + '层小时双穿', new Date(state.finished.end).toISOString(),
         state.finished.side === 0 ? '同分钟双穿' : state.finished.side === 1 ? '先上' : '先下')
     }
     const result = state.finished
-    rows.push({ symbol, layer, hourTie, hit: result.hit, ...(result.side ? profit(result, rates) : {}) })
+    rows.push({
+      symbol, layer, hourTie, t: result.time, hit: result.hit,
+      probability: result.direction > 0 ? result.probabilityUp : 1 - result.probabilityUp,
+      ...(result.side ? { ...profit(result, rates), lift: .25 - result.loss } : {})
+    })
   }
   assert.equal(state.count, rows.filter(r => r.hit !== null).length)
   assert.equal(state.wins, rows.reduce((wins, r) => wins + r.hit, 0))
@@ -271,8 +304,9 @@ function costSummary(title, rows, hourlyOnly = false) {
   }
 }
 
-async function replayCost() {
-  console.log('规则版本', ALGORITHM_VERSION, '币安 USDT 永续乙版。各段 UTC 独立预热 181 根本层 K 线。')
+export async function replayCost() {
+  const baseline = await historicalRules()
+  console.log('规则版本 3', costCommit.slice(0, 7), '币安 USDT 永续乙版。各段 UTC 独立预热 181 根本层 K 线。')
   console.log('本层收盘按收盘价更新方向、锁定上下 2σ。逐小时判定，结束小时过后的下一次本层收盘再开。期末未决不计。')
   console.log('每次等权，以目标成交，不复利。双边共扣 32 基点，按持仓期间结算标记价与实际费率计资金费，负值为收到。')
   console.log('结算时点与开仓重合不计，平仓所在小时起点计入。早期缺标记价以币安同合约对应 8 小时标记线开盘价估算。')
@@ -288,7 +322,7 @@ async function replayCost() {
     }
     for (const layer of ['1h', '4h', '1d']) {
       const bars = { BTC: aggregate(market.BTC, span[layer]), ETH: aggregate(market.ETH, span[layer]) }
-      for (const symbol of ['BTC', 'ETH']) rows.push(...await trades(symbol, layer, market, bars, rates[symbol]))
+      for (const symbol of ['BTC', 'ETH']) rows.push(...await trades(symbol, layer, market, bars, rates[symbol], baseline))
     }
     costSummary(title + ' 两币', rows)
     costSummary(title + ' 两币', rows, true)
@@ -297,16 +331,17 @@ async function replayCost() {
   for (const symbol of ['BTC', 'ETH']) costSummary('全期 ' + symbol, all.filter(r => r.symbol === symbol))
   costSummary('全期两币', all, true)
   costSummary('全期两币', all)
+  return all
 }
 
-if (process.argv.includes('--cost')) {
+if (import.meta.main && process.argv.includes('--cost')) {
   await replayCost()
-} else {
+} else if (import.meta.main) {
   console.log('规则版本 ' + ALGORITHM_VERSION + '，币安 USDT 永续合约。判对错使用原始一分钟最高、最低，未加入无法追溯的大户和借贷快照。')
   if (continuous) {
     console.log('UTC 2026-09-01 至 2026-12-29，首尾日均含。日线预热从 2026-03-01 起，小时及持仓从 2026-08-01 起。')
     console.log('每币每层各自不重叠，跨层或跨币可能相关。分母只计有明确先后的样本，排除同分钟双穿和期末未决。')
-    console.log('一直看多沿用乙版每次开判时锁住的上下 2σ，以上方先到为赢，判完才开下一次。')
+    console.log('只有中层有方向时开判。一直看多沿用乙版锁住的上下 2σ，以上方先到为赢。')
     console.log('每根本层 K 线收盘时锁定六步中估算强平美元最多且尚未触及的一格。到下次收盘还没碰到就重选。')
     console.log('触及后从下一完整分钟起，比较原方向与反方向各 0.5σ 哪边先到，采用锁定时的 σ。没有新样本覆盖尚未判完的样本。')
     await replay('2026-09-01', 120)

@@ -67,8 +67,9 @@ test('单层坏线仍有三个切换按钮。无成绩与无当前成交分开�
   assert.equal((bad.match(/data-layer=/g)||[]).length,3)
   assert.match(bad,/数据不够/)
   const ok=forecast(m,'1h',null,start)
-  assert.equal((ok.match(/class="grid level/g)||[]).length,9)
-  assert.match(ok,/还没有判完的/)
+  assert.equal((ok.match(/class="grid level/g)||[]).length,6)
+  assert.match(ok,/只看远近/)
+  assert.match(ok,/不判方向/)
   assert.doesNotMatch(ok,/已确认/)
   const prev=structuredClone(m.book)
   m.stale=true

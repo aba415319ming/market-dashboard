@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {FIRST,borrowers,pools,recordBorrow,rebuild} from '../jobs/chain-index.mjs'
+import {FIRST,pools,recordBorrow,rebuild} from '../jobs/chain-index.mjs'
 import {liquidation,thresholds,rpc} from '../jobs/chain-evm.mjs'
-import {whaleRisk,bands,addressesByReserve,dailyFlow,collectChain,loanSummary} from '../jobs/chain.mjs'
+import {whaleRisk,bands,addressesByReserve,dailyFlow,collectChain,loanSummary,largeLoans} from '../jobs/chain.mjs'
+
+import {bluePoint,morpho} from '../jobs/chain-morpho.mjs'
 
 const prices = {BTC:50000,ETH:2000}
 const topic = '0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0'
@@ -22,7 +24,7 @@ test('Pool Borrow 名单按 onBehalfOf 去重，两个池分开处理',()=>{
 
 const H=3600000, now=Date.UTC(2026,11,31,9,7)
 const hex=n=>'0x'+n.toString(16)
-const cursor=()=>({first:FIRST+2001,last:FIRST+6000,since:1772347283000,Aave:[account(8)],Spark:[]})
+const cursor=()=>({first:FIRST,last:FIRST+6000,since:1772323211000,total:1,scanHour:Math.floor(now/H)})
 const startTime=n=>1772323211000+(n-FIRST)*12000
 function fallback(head,logs) {
   return async (method,[filter])=>{
@@ -36,74 +38,31 @@ function fallback(head,logs) {
 }
 const event=(n,i)=>({blockNumber:hex(n),address:pools.Aave,topics:[topic,raw(42),raw(i)]})
 
-test('名单按小时推进两个含端点的游标，不重复取、不跨过 3 月 1 日',async t=>{
-  const api=t.mock.method(globalThis,'fetch',async ()=>new Response('',{status:529}))
-  const reads=[]
-  const old=cursor(), head=old.last+2132
-  const node=fallback(head,(a,b)=>{reads.push([a,b]);return [event(a,11)]})
-  const next=await borrowers(old,now,node)
-  assert.deepEqual(next.Aave,[account(8),account(11)])
-  assert.equal(next.first,FIRST+1)
-  assert.equal(next.last,head)
-  assert.equal(next.since,startTime(FIRST+1))
-  assert.deepEqual(reads.sort((a,b)=>a[0]-b[0]),[
-    [FIRST+1,FIRST+2000],[old.last+1,old.last+2000],[old.last+2001,head]
-  ])
-  const calls=api.mock.callCount()
-  assert.strictEqual(await borrowers(next,now+1,node),next)
-  assert.equal(api.mock.callCount(),calls)
-  const final=await borrowers(next,now+H,node)
-  assert.equal(final.first,FIRST)
-  assert.equal(final.since,1772323211000)
-  assert.deepEqual(reads.at(-1),[FIRST,FIRST])
-  await borrowers(final,now+2*H,node)
-  assert.equal(reads.length,4)
-  await assert.rejects(()=>borrowers({...old,first:FIRST-1},now,node))
+test('不读 3 月 1 日前的块，扫描整个允许区间且无重叠',async t=>{
+  const api=t.mock.method(globalThis,'fetch',async()=>{throw Error('不应访问')})
   await assert.rejects(()=>rpc('eth_getBlockByNumber',[hex(FIRST-1),false]))
   await assert.rejects(()=>rpc('eth_getLogs',[{fromBlock:hex(FIRST-1),toBlock:hex(FIRST)}]))
-  assert.equal(api.mock.callCount(),calls+1)
-})
-
-test('历史扫描中断不混入未连续部分，新区块仍推进，重试从原游标接上',async t=>{
-  const old=cursor(),head=old.last+1
-  const starts=[]
-  t.mock.method(globalThis,'fetch',async(url,opts)=>{
-    const {fromBlock}=JSON.parse(opts.body)
-    if(fromBlock!==FIRST+1)return new Response('',{status:529})
-    starts.push(fromBlock)
-    return Response.json({header:{number:fromBlock,timestamp:startTime(fromBlock)/1000},logs:[event(fromBlock,5)]})
-  })
-  const partial=await borrowers(old,now,fallback(head,a=>{
-    if(a<old.first)throw Error('回溯断开')
-    return [event(a,12)]
-  }))
-  assert.equal(partial.first,old.first)
-  assert.equal(partial.last,head)
-  assert.equal(partial.backfillFailed,true)
-  assert.deepEqual(partial.Aave,[account(8),account(12)])
-  const resumed=await borrowers(partial,now+H,fallback(head+1,(a,b)=>{
-    if(a>head)throw Error('新块断开')
-    return [event(b,15)]
-  }))
-  assert.equal(resumed.first,FIRST+1)
-  assert.equal(resumed.last,head)
-  assert.equal(resumed.forwardFailed,true)
-  assert.deepEqual(resumed.Aave,[account(8),account(12),account(5),account(15)])
-  assert.deepEqual(starts,[FIRST+1,FIRST+1])
-  const done=await borrowers(resumed,now+2*H,fallback(head+1,()=>[]))
-  assert.equal(done.first,FIRST)
-  assert.equal(done.last,head+1)
-  assert.ok(!done.forwardFailed&&!done.backfillFailed)
+  assert.equal(api.mock.callCount(),0)
+  const reads=[]
+  const latest=FIRST+25000
+  const index=await rebuild(now,fallback(latest,(a,b)=>{reads.push([a,b]);return [event(b,b)]}),0)
+  assert.deepEqual(reads.sort(([a],[b])=>a-b),[
+    [FIRST,FIRST+5000],[FIRST+5001,FIRST+15000],[FIRST+15001,latest]
+  ])
+  assert.equal(index.first,FIRST)
+  assert.equal(index.last,latest)
+  assert.equal(index.since,startTime(FIRST))
+  assert.equal(index.Aave.length,3)
 })
 
 test('dRPC 允许 100 块，101 块跳过。大范围请求失败时紧贴历史游标回退 100 块',async t=>{
-  const called=[], old=cursor()
+  const called=[], head=FIRST+200
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     const host=new URL(url).hostname
     const {method,params}=JSON.parse(opts.body)
     if(!method)return new Response('',{status:529})
     if(method==='eth_getBlockByNumber'){
-      const n=params[0]==='finalized'?old.last:Number(params[0])
+      const n=params[0]==='finalized'?head:Number(params[0])
       return Response.json({result:{number:hex(n),timestamp:hex(startTime(n)/1000)}})
     }
     const a=Number(params[0].fromBlock),b=Number(params[0].toBlock)
@@ -113,50 +72,11 @@ test('dRPC 允许 100 块，101 块跳过。大范围请求失败时紧贴历史
   })
   await assert.rejects(()=>rpc('eth_getLogs',[{fromBlock:hex(FIRST),toBlock:hex(FIRST+100)}]))
   assert.ok(!called.some(([host])=>host==='eth.drpc.org'))
-  const index=await borrowers(old,now,rpc)
-  assert.deepEqual(called.at(-1),['eth.drpc.org',old.first-100,old.first-1])
-  assert.equal(index.first,old.first-100)
-  assert.deepEqual(index.Aave,[account(8),account(13)])
-})
-
-test('按小时扩充名单不重跑四小时估值，覆盖日期单独标注',async t=>{
-  const index=cursor()
-  const saved={whales:{at:now-H},loans:{at:now-H,since:index.since,loopCount:4},points:[]}
-  const previous={state:{index,exchange:{at:now},leaders:{at:now}},BTC:saved,ETH:saved}
-  const methods=[]
-  t.mock.method(globalThis,'fetch',async(url,opts)=>{
-    const q=JSON.parse(opts.body)
-    methods.push(q.method??q.type)
-    if(q.method==='eth_getBlockByNumber')return Response.json({result:{number:hex(index.last)}})
-    const header=n=>({header:{number:n,timestamp:startTime(n)/1000}})
-    return new Response([header(q.fromBlock),header(q.toBlock)].map(v=>JSON.stringify(v)).join('\n'))
-  })
-  const updated=await collectChain({now,prices,previous})
-  assert.equal(updated.BTC.loans.at,now-H)
-  assert.equal(updated.BTC.loans.since,index.since)
-  assert.equal(updated.BTC.loans.indexSince,startTime(FIRST+1))
-  assert.equal(updated.BTC.loans.loopCount,undefined)
-  assert.equal(updated.ETH.loans.loopCount,4)
-  assert.equal(updated.state.index.first,FIRST+1)
-  assert.deepEqual(methods.sort(),['eth_getBlockByNumber','evm'])
-  assert.ok(!Object.hasOwn(saved.loans,'indexSince'))
-})
-
-test('名单查询全断时，仍用已知名单做当期复查',async t=>{
-  const index={...cursor(),Aave:[]}
-  const saved={whales:{at:now},loans:{at:now-4*H},points:[]}
-  const previous={state:{index,exchange:{at:now},leaders:{at:now}},BTC:saved,ETH:saved}
-  t.mock.method(globalThis,'fetch',async(url,options)=>{
-    const q=JSON.parse(options.body)
-    if(q.params?.[0]==='latest')return Response.json({result:{number:hex(index.last+100),timestamp:hex(now/1000)}})
-    throw Error('名单断源')
-  })
-  const updated=await collectChain({now,prices,previous})
-  assert.equal(updated.BTC.loans.at,now)
-  assert.equal(updated.ETH.loans.loopCount,0)
-  assert.equal(updated.BTC.loans.indexFirst,index.first)
-  assert.equal(updated.ETH.loans.indexLast,index.last)
-  assert.ok(updated.BTC.loans.backfillFailed&&updated.BTC.loans.forwardFailed)
+  const index=await rebuild(now,rpc,0)
+  assert.deepEqual(called.filter(([host])=>host==='eth.drpc.org').map(([,a,b])=>[a,b]),
+    [[FIRST,FIRST+99],[FIRST+100,FIRST+199],[FIRST+200,head]])
+  assert.equal(index.first,FIRST)
+  assert.deepEqual(index.Aave,[account(13)])
 })
 
 test('eMode 仅成员覆盖清算线，按资产 ID 位图及旧类别分别检查',()=>{
@@ -187,6 +107,7 @@ test('贷款共同涨跌、抵押比例、奖励与反向清算',()=>{
 test('不足十万、账户复核不符、正在被清、循环贷各自处理',()=>{
   const a={health:1.1,debt:200000,collateral:300000,parts:[only(300000,'ETH'),debt(200000,'ETH')]}
   assert.equal(liquidation({...a,debt:100000},prices),null)
+  assert.equal(liquidation({...a,collateral:1999,parts:[only(1999),debt(200000)]},prices),null)
   assert.equal(liquidation({...a,debt:120000},prices),null)
   assert.deepEqual(liquidation({...a,health:.9},prices),{activeUSD:200000,loopUSD:200000,points:[]})
   assert.equal(liquidation(a,prices).loopUSD,200000)
@@ -221,7 +142,9 @@ test('链上全断时旧时段不沿用，四小时内复用同一时段的标�
   const now=Date.UTC(2026,11,30,11,0)
   const expired={at:now-14400000}
   const stale={whales:expired,loans:{...expired,loopCount:0},points:[{kind:'loan',usd:5000}]}
-  const previous={BTC:stale,ETH:stale}
+  stale.loans.large=[]
+  stale.loans.pools=[{protocol:'Aave v3'}]
+  const previous={BTC:stale,ETH:stale,state:{index:cursor()}}
   const current=await collectChain({now,prices,previous})
   assert.deepEqual(current.BTC,{points:[],whales:null,loans:null,flows:null})
   const recent=await collectChain({now:expired.at,prices,previous})
@@ -229,38 +152,17 @@ test('链上全断时旧时段不沿用，四小时内复用同一时段的标�
   assert.equal(recent.BTC.loans.at,expired.at)
 })
 
-test('同一小时重跑，名单、余额、大户和贷款复用各自时间',async t=>{
+test('小时内同一份余额、四小时内同一轮已补齐名单及估值直接复用',async t=>{
   const api=t.mock.method(globalThis,'fetch',async()=>{throw Error('不应请求')})
   const at=now-100
-  const saved={whales:{at},loans:{at,loopCount:0},points:[]}
-  const previous={BTC:saved,ETH:saved,state:{
-    leaders:{at},index:{...cursor(),scanHour:Math.floor(now/H)},
-    exchange:{at,BTC:[account(11)],ETH:[account(12)]},
-    history:{BTC:[{at,balance:1}],ETH:[{at,balance:2}]}
-  }}
+  const saved={whales:{at},loans:{at,large:[],pools:[{protocol:'Aave v3'}]},points:[]}
+  const previous={BTC:{...saved,flows:{at,balance:1}},ETH:{...saved,flows:{at,balance:2}},
+    state:{index:cursor(),exchange:{stamp:'20261231'},history:{BTC:[{at,balance:1}],ETH:[{at,balance:2}]}}}
   const next=await collectChain({now,prices,previous})
   assert.equal(next.BTC.flows.at,at)
   assert.equal(next.ETH.flows.balance,2)
+  assert.equal(next.BTC.loans.indexFirst,FIRST)
   assert.equal(api.mock.callCount(),0)
-})
-
-test('旧版首次升级缺少循环贷户数，立即复查一次，零户也视为已查',async t=>{
-  const at=now-60000
-  const saved={whales:{at},loans:{at,loopUSD:0},points:[]}
-  const index={...cursor(),scanHour:Math.floor(now/H),Aave:[]}
-  const previous={BTC:saved,ETH:saved,state:{index,leaders:{at},exchange:{at}}}
-  const api=t.mock.method(globalThis,'fetch',async(url,opts)=>{
-    if(JSON.parse(opts.body).params?.[0]!=='latest')throw Error('仅最新块可用')
-    return Response.json({result:{number:hex(index.last+100),timestamp:hex(now/1000)}})
-  })
-  const next=await collectChain({now,prices,previous})
-  assert.equal(next.BTC.loans.loopCount,undefined)
-  assert.equal(next.ETH.loans.loopCount,0)
-  assert.equal(next.ETH.loans.at,now)
-  const headCalls=api.mock.calls.filter(c=>JSON.parse(c.arguments[1].body??'{}').params?.[0]==='latest')
-  assert.equal(headCalls.length,1)
-  await collectChain({now:now+60000,prices,previous:next})
-  assert.equal(api.mock.calls.filter(c=>JSON.parse(c.arguments[1].body??'{}').params?.[0]==='latest').length,1)
 })
 
 test('押稳定币借 ETH 或 BTC，涨到阈值时按待归还的债务币计算',()=>{
@@ -277,7 +179,7 @@ test('押稳定币借 ETH 或 BTC，涨到阈值时按待归还的债务币计�
 })
 
 test('只有汇总结果和扫描进度离开采集器，循环借贷只在以太坊呈现',async t=>{
-  const saved={whales:{at:now},loans:{at:now,loopCount:4},points:[]}
+  const saved={whales:{at:now},loans:{at:now,large:[],pools:[{protocol:'Aave v3'}]},points:[]}
   const previous={BTC:saved,ETH:saved,state:{
     leaders:{at:now,addresses:[account(7)]},index:{...cursor(),scanHour:Math.floor(now/H)},
     exchange:{at:now,BTC:[account(6)],ETH:[account(5)]},history:{BTC:[{at:now,balance:1}],ETH:[{at:now,balance:5}]}
@@ -286,7 +188,7 @@ test('只有汇总结果和扫描进度离开采集器，循环借贷只在以�
   const next=await collectChain({now,prices,previous})
   assert.doesNotMatch(JSON.stringify(next),/0x[a-f0-9]{40}/i)
   assert.equal(next.state.index.total,1)
-  const data={at:now,index:cursor(),reports:[
+  const data={at:now,index:{...cursor(),first:FIRST+1},reports:[
     {points:[],loopCount:3,loopUSD:5000,checked:3,total:3},{error:'失败',points:[],checked:0,total:4}
   ]}
   const btc=loanSummary(data,'BTC',prices),eth=loanSummary(data,'ETH',prices)
@@ -298,18 +200,92 @@ test('只有汇总结果和扫描进度离开采集器，循环借贷只在以�
 })
 
 test('内存全量重建从可读首块开始，单页失败不跨越断点',async()=>{
-  const head=FIRST+5901
-  const full=await rebuild(null,now,fallback(head,(a,b)=>[event(a,1),event(b,2)]),0)
+  const head=FIRST+25901
+  const full=await rebuild(now,fallback(head,(a,b)=>[event(a,1),event(b,2)]),0)
   assert.equal(full.first,FIRST)
   assert.equal(full.last,head)
   assert.equal(full.since,startTime(FIRST))
   assert.equal(full.Aave.length,2)
-  const broken=await rebuild(null,now,fallback(head,(a,b)=>{
-    if(a<=head-2000&&b>=head-2000)throw Error('节点中断')
+  const broken=await rebuild(now,fallback(head,(a,b)=>{
+    if(a<=head-10000&&b>=head-10000)throw Error('节点中断')
     return [event(b,b)]
   }),0)
-  assert.equal(broken.first,head-1999)
+  assert.equal(broken.first,head-9999)
   assert.equal(broken.last,head)
   assert.ok(broken.backfillFailed)
   assert.equal(broken.Aave.length,1)
+})
+
+test('Aave 半清和全清的价格分别对应健康度 1、0.95，两侧都验算',()=>{
+  for(const [side,parts] of [[-1,[only(300000,'ETH'),debt(200000)]],[1,[only(300000),debt(200000,'ETH')]]]){
+    const {points:[p]}=liquidation({health:1.2,debt:200000,collateral:300000,parts},prices)
+    const hf=price=>1.2*(price/prices.ETH)**(-side)
+    assert.ok(Math.abs(hf(p.price)-1)<1e-12)
+    assert.ok(Math.abs(hf(p.fullPrice)-.95)<1e-12)
+    assert.ok(side*(p.fullPrice-p.price)>0)
+  }
+})
+
+test('Morpho 用最小单位和 1e36 的预言机精度，涨清、跌清和已清分开',()=>{
+  const market={row:{borrow_assets:'150000000000',collateral_assets:'150000000000000000000'},
+    oracle:2e27,lltv:.8,unit:1e-6,coin:'ETH',spot:2000,side:-1}
+  const result=bluePoint(market)
+  assert.equal(result.debtUSD,150000)
+  assert.equal(result.collateralUSD,300000)
+  assert.equal(result.price,1250)
+  assert.equal(result.fullPrice,1250)
+  assert.equal(result.side,-1)
+  assert.ok(Math.abs(result.usd-150000/.94)<1e-6)
+  const up=bluePoint({...market,side:1})
+  assert.equal(up.price,3200)
+  assert.equal(up.usd,240000)
+  assert.equal(bluePoint({...market,oracle:0}),undefined)
+  assert.deepEqual(bluePoint({...market,lltv:.49}),{activeUSD:150000})
+})
+
+test('两千万门槛按币、链、协议、方向及固定价档单独合并，不泄露仓位',()=>{
+  const p={coin:'ETH',price:1471,fullPrice:1397,side:-1,usd:6000000,collateralUSD:15000000,debtUSD:10000000}
+  const report={protocol:'Aave v3',chain:'Ethereum',points:[p]}
+  const extra=(values)=>({...p,...values})
+  const summaries=largeLoans([report,{...report,points:[extra({price:1473,fullPrice:1399}),
+    extra({price:1477}),extra({coin:'BTC'}),extra({side:1})]},
+    {...report,chain:'Base'}, {...report,protocol:'Morpho'}],'ETH',now)
+  assert.deepEqual(summaries,[{protocol:'Aave v3',chain:'Ethereum',band:1470,price:1472,fullPrice:1398,
+    debtUSD:20000000,collateralUSD:30000000,usd:12000000,side:-1,count:2,at:now}])
+})
+
+test('Read API 两链分页、同户去重，市场比价从链上读，接口不中转',async t=>{
+  const word=n=>BigInt(n).toString(16).padStart(64,'0')
+  function encoded(values) {
+    const entries=values.map(v=>word(1)+word(64)+word(32)+
+      (typeof v==='string'?Buffer.from(v).toString('hex').padEnd(64,'0'):word(v)))
+    return '0x'+word(32)+word(values.length)+entries.map((_,i)=>word(values.length*32+i*128)).join('')+entries.join('')
+  }
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const u=new URL(url)
+    if(u.host!=='api.morpho.org') {
+      const {params:[{data}]}=JSON.parse(options.body)
+      const out=data.includes('a035b1fe')?[2n*10n**27n]:['USDC',6,'WETH',18]
+      return Response.json({result:encoded(out)})
+    }
+    calls.push(url)
+    const chain_id=Number(u.searchParams.get('chain_id')??u.pathname.split('/')[4]?.split(':')[0])
+    const market_id=raw(chain_id)
+    if(u.pathname==='/v0/blue/markets')return Response.json({cursor:null,data:[
+      {market_id,chain_id,loan_token:account(1),collateral_token:account(2),oracle_address:account(3),lltv_wad:'800000000000000000'}
+    ]})
+    if(u.pathname.startsWith('/v0/tokens/'))return Response.json({data:{timestamp:Math.floor(Date.now()/1000),price:'1'}})
+    if(!u.pathname.endsWith('/borrow-positions'))throw Error('接口不符')
+    const last=u.searchParams.has('cursor')
+    return Response.json({cursor:last?null:'page2',last_indexed_block:FIRST+10,data:(last?[1,2]:[1]).map(i=>({
+      borrower_address:account(i),market_id,chain_id,borrow_assets:'150000000000',collateral_assets:'150000000000000000000'
+    }))})
+  })
+  const result=await morpho(prices)
+  assert.deepEqual(result.map(r=>[r.chain,r.total,r.checked,r.count]),[['Ethereum',1,1,2],['Base',1,1,2]])
+  assert.equal(calls.length,new Set(calls).size)
+  assert.equal(calls.length,8)
+  assert.ok(calls.every(u=>u.startsWith('https://api.morpho.org/v0/')))
+  assert.doesNotMatch(JSON.stringify(result),/0x[a-f0-9]{40}/i)
 })

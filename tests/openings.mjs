@@ -59,7 +59,7 @@ export const minuteHistory=async()=>input.minutes
 export function stream(){}
 export function leverage(){}
 export function usdt(){}`
-const server=await serve('site',{'/app.js':app,'/feed.js':feed,'/latest.json':'{}'})
+const server=await serve('site',{'/app.js':app,'/feed.js':feed,'/interest.js':'export const loadInterest=async()=>null,loadDepth=async()=>null;','/latest.json':'{}'})
 let pass=0,invalid=0,changed=0
 const counts={'1d':0,'4h':0,'1h':0}
 try{

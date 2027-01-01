@@ -439,3 +439,20 @@ test('升级在本层收盘以后。小时和分钟极值都接上，重叠段�
   const r=calculate({...args,previous:JSON.parse(JSON.stringify(d)),time:time+H+2*M})
   assert.deepEqual(r.phase,d.phase)
 })
+
+test('整点旧持仓失效，只改后备价位。新持仓补上时重选一次，不改方向和作废价',()=>{
+  const sources={estimate:time,loan:null,whale:null}
+  const points=[{kind:'estimate',side:1,price:51000,usd:5000000}]
+  const a=calculate({...inputs,sources,points})
+  assert.equal(a.up[0].kind,'estimate')
+  const b=update(a,50000,{time:time+H,sources:{...sources,estimate:null},points:[]})
+  assert.equal(b.up[0].kind,null)
+  const c=update(b,50000,{time:time+H+M,sources:{...sources,estimate:time+H},points})
+  assert.equal(c.up[0].kind,'estimate')
+  assert.equal(c.up[0].price,51000)
+  assert.equal(c.event,'refresh')
+  assert.equal(c.invalid,a.invalid)
+  assert.equal(c.at,a.at)
+  assert.equal(c.direction,a.direction)
+  assert.equal(c.up[0].switched.time,c.time)
+})

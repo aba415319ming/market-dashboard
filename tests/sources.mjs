@@ -1,5 +1,5 @@
 // 仅读取公开接口并验证实际使用的字段，不打印原始交易所记录或账户数据。
-import { binance, okx, gate, hyperliquid, sqd, publicNode, dRPC, flashbots, blockstream, mempool,
+import { binance, okx, gate, hyperliquid, publicNode, dRPC, flashbots,
   alternative, cftc, fed, bls, nyFed, census, deribit, coinMetrics, coinbase, kraken } from '../site/venues.js'
 import { D,H,M } from '../site/config.js'
 
@@ -8,23 +8,22 @@ export async function probe(){
   const day=t=>new Date(t).toISOString().slice(0,10)
   const archiveDate=day(now-3*D),year=+day(now+7*D).slice(0,4)
   const b=binance('BTC'),o=okx('BTC'),g=gate('BTC'),hl=hyperliquid()
-  const address='1CY7fykRLWXeSbKB885Kr4KjQxmDdvW923'
   const rpc={jsonrpc:'2.0',id:1,method:'eth_blockNumber',params:[]}
   const endpoint=[
     ['币安成交',b.trade],['币安最新价',b.ticker],['币安K线',b.klines('1m',minute-2*M,minute)],
-    ['币安持仓',b.oi],['币安多空',b.accounts],['币安费率',b.funding],
+    ['币安持仓',b.oi],['整点持仓',b.interest(hour-H,hour+H)],['Gate盘口',g.depth(50)],['币安多空',b.accounts],['币安费率',b.funding],
     ['币安分钟归档',b.archive(archiveDate,'1m')],['币安持仓归档',b.archive(archiveDate,'metrics')],
     ['OKX永续',o.ticker],['OKX历史',o.candles('1H',100,hour)],['OKX人数',o.accounts(hour+1)],
     ['OKX费率',o.funding],['OKX强平',o.liquidations(end)],['OKX合约面值',o.contract],
     ['Gate人数',g.accounts],['Gate实际强平',g.liquidations(end-H,0)],['Gate合约面值',g.contract],
     ['Hyperliquid费率',hl.info,{type:'metaAndAssetCtxs'}],['Hyperliquid榜单',hl.leaderboard],
-    ['借贷索引',sqd().head],['PublicNode',publicNode(),rpc],['dRPC',dRPC(),rpc],['Flashbots',flashbots(),rpc],
-    ['储备公告',o.reserves],['blockstream.info',blockstream(address)],['mempool.space',mempool(address)],
+    ['PublicNode',publicNode(),rpc],['dRPC',dRPC(),rpc],['Flashbots',flashbots(),rpc],
+    ['储备公告',o.reserves],
     ['恐惧贪婪',alternative()],['CFTC',cftc(now).url],['联储',fed()],['BLS日程',bls()],
     ['纽约联储日程',nyFed(day(now).slice(0,7))],['联邦发布日历',census(year)],
     ['期权',deribit('BTC')],['MVRV',coinMetrics(now)],['Coinbase',coinbase()],['Kraken',kraken()]
   ]
-  let reserveLinks=[],block,sample
+  let reserveLinks=[],sample
   const rows=[]
   async function run([name,url,body]){
     try{
@@ -63,6 +62,8 @@ export async function probe(){
       const value=j.data??j.result??j.leaderboardRows??j
       if(name==='OKX强平')return [name,value[0]?.details?.length&&value[0].details.every(x=>['sell','buy'].includes(x.side))?'通 '+value[0].details.length+' 条':'没取到 空记录']
       const fields={
+        '整点持仓':()=>value.some(r=>r.timestamp===hour&&r.sumOpenInterest>0),
+        'Gate盘口':()=>value.bids.length&&value.asks.length&&value.update>0,
         'Gate人数':()=>value.length===720&&value.every(x=>x.lsr_account>0),
         'Gate合约面值':()=>value.quanto_multiplier>0,
         'OKX合约面值':()=>value[0]?.ctVal>0,
@@ -80,8 +81,6 @@ export async function probe(){
         'Coinbase':()=>value.price>0,'Kraken':()=>Object.values(value)[0]?.c?.[0]>0,
         'CFTC':()=>Object.values(cftc(now).codes).every(code=>value.some(x=>x.cftc_contract_market_code===code&&x.open_interest_all>0&&Date.parse(x.report_date_as_yyyy_mm_dd)>0)),
         '期权':()=>value.btc?.option?.length>0,
-        '借贷索引':()=>Number.isSafeInteger(value.number)&&(block=value.number-200)>=24558868,
-        '借贷区块':()=>value.header?.number===block&&value.header.timestamp>0,
         'Hyperliquid费率':()=>value[0]?.universe?.length>0&&value[1]?.length>0,
         'Hyperliquid风险':()=>Array.isArray(value.assetPositions),
         'Hyperliquid榜单':()=>{
@@ -101,7 +100,5 @@ export async function probe(){
     if(zip[1].startsWith('通'))break
   }
   rows.push(zip)
-  rows.push(block>=24558868?await run(['借贷区块',sqd().stream,{type:'evm',fromBlock:block,toBlock:block,
-    fields:{block:{number:true,timestamp:true}}}]):['借贷区块','没取到 索引不可用'])
   return rows
 }

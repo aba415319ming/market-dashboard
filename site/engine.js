@@ -1,4 +1,4 @@
-import {calculate,sweep,settle,filterSpike} from './rules.js'
+import {calculate,estimateLiquidations,sweep,settle,filterSpike} from './rules.js'
 import {H,M,span,layers,number,pct} from './config.js'
 
 export function status(state,layer,now) {
@@ -35,19 +35,40 @@ export function update(state,btc,layer,{high,low,confirm,minutes,web=false}={}) 
 }
 export function sourceTimes(m,now) {
   const valid=(t,ttl)=>t&&t<=now&&now-t<ttl?t:null
-  return {estimate:valid(m.oiTime,75*M),whale:valid(m.whales?.at,4*H),loan:valid(m.loans?.at,4*H)}
+  return {estimate:m.oiReady===false||m.oiTime<Math.floor(now/H)*H?null:valid(m.oiTime,H),whale:valid(m.whales?.at,4*H),loan:valid(m.loans?.at,4*H)}
+}
+// 先完成分钟回放，再引入此刻公布的持仓。没有本小时完整路径就不能还原哪些仓位已扫过。
+export function refreshInterest(m,input,minutes,now){
+  if(!input||input.oiTime<(m.oiTime??0)||m.waiting||m.gap)return
+  const {oi,...meta}=input
+  if(m.oiTime===meta.oiTime&&m.oiReady&&meta.oiReady)return
+  const rows=minutes.filter(b=>b.t>=meta.oiTime&&b.t<=now)
+  if(m.partial?.t>=meta.oiTime&&m.partial.t<=now)rows.push(m.partial)
+  const seen=new Set(rows.filter(b=>b.h>=b.l&&b.l>0).map(b=>b.t))
+  if(now%M&&!seen.has(Math.floor(now/M)*M))meta.oiReady=false
+  for(let t=meta.oiTime;t+M<=now&&meta.oiReady;t+=M)if(!seen.has(t)){meta.oiReady=false;break}
+  Object.assign(m,meta)
+  m.points=m.points.filter(p=>p.kind!=='estimate')
+  if(!m.oiReady)return
+  m.points.push(...sweep(estimateLiquidations(oi),
+    Math.max(m.price,...rows.map(b=>b.h)),Math.min(m.price,...rows.map(b=>b.l))))
+  m.warnings=m.warnings?.filter(x=>!x.startsWith('持仓'))
+  return true
 }
 export function advance(state,btc,opts={}) {
   if(!state?.price||state.stale)return
   const {high=state.price,low=state.price}=opts
   if(state.spread>.005||Math.abs((state.usdt?.price??1)-1)>.01)return
   const times=sourceTimes(state,state.time)
+  const future={estimate:state.oiTime>state.time,whale:state.whales?.at>state.time,loan:state.loans?.at>state.time}
+  const waiting=Object.values(future).some(Boolean)?state.points?.filter(p=>future[p.kind]):null
   state.points=sweep((state.points??[]).filter(p=>times[p.kind]),high,low)
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0
     update(state,btc,layer,{high,low,confirm:closed?(opts.minuteClose??state.price):null,web:opts.web,minutes:opts.minutes})
   }
+  if(waiting)state.points.push(...waiting)
 }
 export function reasons(d){
   const good=[],bad=[]
@@ -138,14 +159,16 @@ export function replayMinutes({base,start,end,bars,minutes,btcBars=bars,btcMinut
 export function baseline(current,incoming){
   if(!current?.time||!Object.keys(current.book).length||incoming.time>current.time)return incoming
   const result={...incoming,book:structuredClone(current.book)}
+  const preferLocal=current.oiReady&&(!incoming.oiReady||current.oiTime>incoming.oiTime)
+  if(preferLocal)for(const k of ['oiReady','oiTime','oiSamples','oiChange','oiSource'])result[k]=current[k]
   for(const k of keys){
     const score=incoming.book[k]?.score
     if(score&&result.book[k])result.book[k].score=score
   }
   for(const k of ['time','price','source','bars','spike','cursor','spread','checked','stale','partial','live'])result[k]=current[k]
-  result.points=incoming.points.filter(p=>p.kind==='estimate'?incoming.oiTime!==current.oiTime:
+  result.points=incoming.points.filter(p=>p.kind==='estimate'?result.oiTime!==current.oiTime||result.oiReady!==current.oiReady:
     incoming[p.kind+'s']?.at!==current[p.kind+'s']?.at)
-    .concat(current.points.filter(p=>p.kind==='estimate'?incoming.oiTime===current.oiTime:
+    .concat(current.points.filter(p=>p.kind==='estimate'?result.oiTime===current.oiTime&&result.oiReady===current.oiReady:
       incoming[p.kind+'s']?.at===current[p.kind+'s']?.at))
   result.points=sweep(result.points,current.price,current.price)
   return result

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import {ruleFingerprint} from '../jobs/fingerprint.mjs'
 import { browser, serve } from './chrome.mjs'
 import { markdown } from '../jobs/report.mjs'
-import { table } from '../site/rules.js'
+import {nextTouch, table } from '../site/rules.js'
 import { selected, status } from '../site/engine.js'
 import { coins, layers, jst, time, number, pct, duration, priceText, rowNames, sideLabel } from '../site/config.js'
 
@@ -30,12 +30,11 @@ console.log('日本时间 ' + jst(snapshot.generated) + '，latest.md 与 latest
 const compact = text => text.replace(/\s/g, '')
 function fields(row, i, d) {
   const label = (row.side > 0 ? '↑' : row.side < 0 ? '↓' : '') + rowNames[i]
-  const p = row.side ? number(row.price) : priceText(row.price, d.symbol)
-  const price = p + (row.near ? number(row.near)+'–'+number(row.end) : '')
+  const price = number(row.price)
   const eta = (row.side ? duration(row.units, d.layer) : '现在')
   return [label, price, pct(row.change, row.side ? 1 : 0, true),
-    ...(row.touched ? ['已碰到，等确认'] : [pct(row.probability)+'/'+pct(row.neutral), eta]),
-    ...(row.switched ? [time(row.switched.time)+'从'+number(row.switched.from)+'换成'+number(row.switched.to)] : i===4&&d.movement?[time(d.movement.time)+'未换档，'+(d.movement.repriced?'方向或波动重算':'现价变动')]:[])]
+    ...(row.touched ? ['已碰到，等确认'] : [(d.direction?pct(row.probability)+'/':'')+pct(row.neutral), eta]),
+    ...(row.switched ? [time(row.switched.time)+'从'+number(row.switched.from)+'换成'+number(row.switched.to)] : [])]
 }
 
 if (proof) await mkdir(proof, { recursive: true })
@@ -60,7 +59,8 @@ try {
         el('#forecast').innerHTML = forecast(m, layer, null, generated)
         return {
           price: el('#quote strong').textContent, empty: el('.empty')?.textContent,
-          direction: el('#direction')?.textContent, invalid: el('[data-open="invalid"]')?.textContent,
+          direction: el('#direction')?.textContent, turn:el('.turn')?.textContent,invalid:el('.invalid')?.textContent,
+          first:all('.chance').map(x=>x.innerText),stage:el('.phase-title b')?.textContent,
           history: el('[data-open="history"]')?.textContent, routes,
           cells: all('.level').map(e => Array.from(e.children, x => x.textContent)),
           model: d?.ok ? table(d).rows : null
@@ -87,12 +87,19 @@ try {
       assert.deepEqual(calc.miss, d.miss)
       if (d.event === 'initial' || d.event === 'invalid') assert.deepEqual(calc.invalid, d.invalid)
       assert.deepEqual(view.model, calc.rows, key + ' Chrome 与 Node 的规则计算不同')
-      assert.deepEqual(view.cells.map(cells => cells.map(compact)), calc.rows.map((r, i) => fields(r, i, d)))
+      assert.deepEqual(view.cells.map(cells => cells.map(compact)), calc.rows.flatMap((r,i)=>r.step&&r.step<4?[fields(r,i,d)]:[]))
       const signal = d.direction ? (d.direction > 0 ? '↑' : '↓') + sideLabel(d.direction) + pct(d.probability) : layer==='4h'?'看不出方向':'只看远近'
-      assert.equal(compact(view.direction), signal + time(d.at) + '算')
-      assert.equal(compact(view.invalid), (d.phase.side>0?'跌到':'涨到')+priceText(d.phase.turn,d.symbol)+'，这一段算走完'+(d.direction?(d.direction>0?'跌到':'涨到')+number(d.invalid)+'，这次判断作废':'没有方向判断，不设作废价'))
+      assert.equal(compact(view.direction), signal + (d.direction?'历史样本':'六步价位'))
+      assert.equal(view.stage, number(d.rows[d.phase.side>0?0:8].price))
+      assert.equal(compact(view.turn), (d.phase.side>0?'跌到':'涨到')+priceText(d.phase.turn,d.symbol)+'，这一段算走完')
+      const touch=nextTouch(d)
+      assert.equal(view.first.length,touch.length)
+      for(const [i,r] of touch.entries()){
+        assert.ok(compact(view.first[i]).endsWith(number(r.price)+(d.direction?pct(r.probability):'')+'只看远近'+pct(r.neutral)))
+      }
+      assert.equal(compact(view.invalid), (d.direction?(d.direction>0?'跌到':'涨到')+number(d.invalid)+'，这次判断作废':'没有方向判断，不设作废价'))
       const last = record.score?.selected?.last ?? []
-      assert.ok(compact(view.history).includes(last.length ? '最近' + last.length + '次，对了' + last.reduce((a, b) => a + b, 0) + '次' : '还没有判完的'))
+      assert.ok(compact(view.history).includes(last.length ? '最近' + last.length + '次，对了' + last.reduce((a, b) => a + b, 0) + '次' : layer==='4h'?'还没有判完的':'不判方向'))
       assert.equal(view.routes.length, 4)
       if (calc.routes.includes(null)) assert.deepEqual(view.routes, ['—', '—', '—', '—'])
       else {
@@ -101,11 +108,11 @@ try {
         values.forEach((v, i) => assert.ok(Math.abs(v - calc.routes[i] * 100) < 1))
       }
       console.log(key, d.version === 'A' ? '甲' : '乙', view.price, signal, '作废价', number(d.invalid),
-        'Chrome 与 Node 九行原始结果相同，页面 9/9 行及方向、作废价、四条路和战绩核对通过。')
+        'Chrome 与 Node 原始结果相同，页面 6/6 行、先到、转向、作废、四条路和战绩核对通过。')
       count++
     }
     assert.deepEqual(errors, [])
-    console.log('合计完整比对 ' + count + ' 张表，' + count * 9 + ' 行。')
+    console.log('合计完整比对 ' + count + ' 张表，' + count * 6 + ' 行。')
   })
 } finally {
   server.stop()

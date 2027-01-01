@@ -9,9 +9,9 @@ export const shortDate = t => t ? jst(t).slice(5) : '没取到'
 export const number = (v,d=0) => Number.isFinite(v) ? v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}) : '—'
 export const pct = (v,d=0,signed=false) => Number.isFinite(v) ? (signed&&v>0?'+':'')+number(100*v,d)+'%' : '—'
 export const priceText = (v,symbol) => number(v, symbol==='BTC'?1:2)
-export const sideLabel = d => d>0?'偏上':'偏下'
+export const sideLabel = d => d>0?'偏上':d<0?'偏下':'看不出方向'
 export const rowNames = ['阶段顶','第三步','第二步','第一步','现价','第一步','第二步','第三步','阶段底']
-export const routeNames = ['先到上面再往上','先到上面又回头','先到下面再往下','先到下面又回头']
+export const routeNames = ['先到上面再往上','先到上面又回头','先到下面又回头','先到下面再往下']
 export function duration(units,layer) {
   if(!Number.isFinite(units))return '—'
   const hours=units*span[layer]*6/H

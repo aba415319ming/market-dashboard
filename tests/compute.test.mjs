@@ -263,8 +263,12 @@ test('旧收盘只用当时已公布的持仓、人数和借贷。改变后来�
       const cells = row.cells.flatMap(p => p[3])
       assert.ok(cells.every(cell=>cell[2]!==3333&&cell[2]!==9999))
       assert.ok(row.cells.every(c=>c[5]<=row.t))
-      const short25x = (early ? 10 : 20) * .30 * price[symbol] * 1.016 * 1.036
-      if (early) assert.ok(cells.some(cell => Math.abs(cell[0] - short25x) < .01))
+      // 刚收盘的整点持仓还没有公布，原样保留旧格，不能以旧持仓选新格。
+      assert.ok(row.cells.filter(c=>c[5]===row.t).every(c=>c[6].estimate===null&&c[3].every(v=>!v[0])))
+      if(early){
+        const short25x = 10 * .30 * price[symbol] * 1.016 * 1.036
+        assert.ok(seed.snapshot.coins[symbol].points.some(p=>p.kind==='estimate'&&Math.abs(p.usd-short25x)<.01))
+      }
     }
     const middle = closes(one).find(row => row.layer === '4h' && row.symbol === symbol)
     assert.equal(middle.r, .75)

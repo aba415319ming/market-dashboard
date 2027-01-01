@@ -392,7 +392,7 @@ function chooseStep(anchor, side, sigma, tick, points, thresholds, refs, time, s
 }
 
 function ladder(previous, side, ctx) {
-  const { price, sigma, tick, points, refs, confirm, high, low, oldSigma, event } = ctx
+  const { price, sigma, tick, points, confirm, high, low, oldSigma, event } = ctx
   const crossed = p => distance(side === 1 ? high : low, p.price, side) / oldSigma
   const confirmed = p => positive(confirm) && distance(confirm, p.price, side) / oldSigma >= .1 - 1e-12
   const broken = previous.length && (confirmed(previous[0]) || crossed(previous[0]) >= .5 - 1e-12)
@@ -409,16 +409,23 @@ function ladder(previous, side, ctx) {
       const prev = previous[i]
       const value = { ...p }
       if (prev && prev.price !== p.price) value.switched = { time: ctx.time, from: prev.price, to: p.price }
-      else if (ctx.closed || !prev?.switched) delete value.switched
+      else if (!ctx.closed && prev?.switched) value.switched=prev.switched
+      else delete value.switched
       return value
     })
   }
   // 锁定价位也锁定原始格子、金额和时间。过期来源不能为新判断定价。
-  if (event === 'tick') return result
-  const expired = result.findIndex(p=>p.kind && p.sources &&
-    (!ctx.sources?.[p.kind] || ctx.time-p.sources[p.kind] >= (p.kind==='estimate'?75*M:4*HOUR)))
+  const expired = result.findIndex(p=>{
+    if (!p.sources || !ctx.sources) return false
+    // 已补齐持仓时，只重新挑在缺持仓期间选出的后备档。
+    if (!p.kind) return !p.sources.estimate && !!ctx.sources.estimate && !p.touched
+    if (!ctx.sources[p.kind]) return true
+    const t=p.sources[p.kind]
+    return p.kind==='estimate' ? t < Math.floor(ctx.time/HOUR)*HOUR : ctx.time-t >= 4*HOUR
+  })
   if (expired >= 0) result.splice(expired)
-  if (result.length === 3) return markChanges()
+  if (result.length === 3) return event==='tick'?result:markChanges()
+  if (!ctx.refs) ctx.refs=references(ctx.daily)
   const thresholds = amounts()
   const eligible = points.filter(p => {
     if (p.side !== side || !positive(p.price) || !positive(p.usd) || !kinds.includes(p.kind)) return false
@@ -428,7 +435,7 @@ function ladder(previous, side, ctx) {
   })
   for (const k of kinds) thresholds[k] *= 1.2 * .225 / (4.5 - .6)
   while (result.length < 3) {
-    result.push(chooseStep(last(result)?.price ?? price, side, sigma, tick, eligible, thresholds, refs, ctx.time, ctx.sources))
+    result.push(chooseStep(last(result)?.price ?? price, side, sigma, tick, eligible, thresholds, ctx.refs, ctx.time, ctx.sources))
   }
   return markChanges()
 }
@@ -470,7 +477,7 @@ export function calculate({
   }
   const ctx = {
     price, time, closed, sources, sigma: state.sigma, tick: coins[symbol] ?? 1,
-    points, refs: event === 'tick' ? [] : references(daily), confirm, high, low, oldSigma: old?.sigma, event
+    points, daily, confirm, high, low, oldSigma: old?.sigma, event
   }
   const up = ladder(old?.up ?? [], 1, ctx), down = ladder(old?.down ?? [], -1, ctx)
   if (!positive(down[2].price)) return failed
@@ -482,6 +489,8 @@ export function calculate({
   // 比较相邻分钟，逐笔推送时也保留上一分钟末的参照。换档本身在对应一格说明。
   const current = { ok: true, symbol, layer, price, time, event, ...state, phase, up, down, ...result }
   if (old) {
+    if(event==='tick' && [...up,...down].some((p,i)=>p.pickedAt!==(i<3?old.up:old.down)[i%3].pickedAt))
+      current.event='refresh'
     if (old.phase && old.phase.side !== phase.side) current.turned = true
     const ref = current.reference = old.reference && Math.ceil(old.time/M) === Math.ceil(time/M)
       ? old.reference : { price: old.price, upper: old.up[0].price, lower: old.down[0].price,
@@ -600,6 +609,11 @@ export function score(previous, decision, minute, includeRows = true) {
     else {
       state.count++
       state.wins += state.finished.hit
+      const {probabilityUp,direction}=state.finished
+      if (Number.isFinite(probabilityUp)) {
+        state.probabilitySum=(state.probabilitySum??0)+(direction>0?probabilityUp:1-probabilityUp)
+        state.probabilityCount=(state.probabilityCount??0)+1
+      }
       state.winRate = state.wins / state.count
       state.last = [...state.last.slice(-29), state.finished.hit]
     }
@@ -677,4 +691,47 @@ export function settle(previous, decisionA, decisionB, minute) {
   state.selected = score(previous?.selected, selected, minute)
   if (layer !== '4h') state.b = state.selected
   return state
+}
+
+// 先到哪边取表中实际未触碰的界限，保留两侧未到的可能。两边都没有有效价时不猜。
+export function nextTouch(d) {
+  const rows=d.bounds.map((p,i)=>d.rows.find(r=>r.side===(i?-1:1)&&r.step<=3&&!r.touched&&r.price===p))
+  return rows.filter(r=>Number.isFinite(r?.probability)&&Number.isFinite(r.neutral))
+    .sort((a,b)=>b.probability-a.probability)
+}
+
+// 盘口由近及远，美元数累计。端点超出实测范围或落在同一聚合档时不给出推力判断。
+function between(depth,side,a,b) {
+  if (!depth || (a-depth.mid)*side<0 || b>depth.high || b<depth.low || (b-a)*side<depth.tick) return null
+  const rows=side>0?depth.asks:depth.bids
+  const sum=p=>rows.find(row=>side*(row[0]-p)>=0)?.[1]
+  const cost=sum(b)-sum(a)
+  return positive(cost)?cost:null
+}
+
+// 每 1% 每一类各是一堆。第一笔是触发起点，同类整格金额只是全格扫完时的上限。
+export function cascades(price, points, sources, depth) {
+  const bin=()=>Object.fromEntries(kinds.map(k=>[k,null]))
+  function route(side) {
+    const grid=Array.from({length:15},(_,i)=>({distance:side*(i+1),end:price*(1+side*(i+1)/100),...bin()}))
+    for (const p of points) {
+      const {kind,usd}=p
+      const delta=side*(p.price/price-1)
+      if (p.side!==side||!kinds.includes(kind)||!sources[kind]||!positive(usd)||!positive(p.price)||!(delta>0))continue
+      const i=Math.max(0,Math.ceil(delta*100-1e-10)-1)
+      if (i>=grid.length)continue
+      const item=grid[i][kind]??={kind,side,price:p.price,last:p.price,usd:0,time:sources[kind]}
+      if (side*(p.price-item.price)<0)item.price=p.price
+      if (side*(p.price-item.last)>0)item.last=p.price
+      item.usd+=usd
+    }
+    const all=grid.flatMap(b=>kinds.map(k=>b[k]).filter(Boolean)).sort((a,b)=>side*(a.price-b.price))
+    const piles=all.slice(0,3).map(item=>{
+      const next=all.find(p=>side*(p.price-item.price)>0)
+      const cost=next?between(depth,side,item.price,next.price):null
+      return {...item,change:item.price/price-1,next:next?.price??null,cost,enough:cost===null?null:item.usd>=cost}
+    })
+    return {grid,piles}
+  }
+  return {down:route(-1),up:route(1)}
 }

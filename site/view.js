@@ -1,12 +1,13 @@
+import {nextTouch} from './rules.js'
+import {mapFor,esc,money,pileText,freshness} from './cascade.js'
+import {historyText} from './records.js'
+import {aftershock,backtestText} from './outlook.js'
 import {coins,time,jst,number,priceText,pct,duration,routeNames,rowNames,sideLabel,layers} from './config.js'
 import {selected,status,reasons,firstTouchNote} from './engine.js'
-export const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 export const color=d=>d>0?'up':d<0?'down':''
 export const arrow=d=>d>0?'↑':d<0?'↓':''
-export const money=x=>!Number.isFinite(x)?'没取到':x>=1e8?number(x/1e8,2)+' 亿':x>=1e4?number(x/1e4,1)+' 万':number(x)
 export const chevron='<i class="chevron" aria-hidden="true"></i>'
 const icon=path=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>'
-const shield=icon('M12 2L3 6v6q1 6 9 10 8-4 9-10V6L12 2z M12 8v5 M12 16v.1')
 const history=icon('M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2')
 export const logo=s=>s==='ETH'?'<span class="coin eth"><svg width="12" height="17" viewBox="0 0 20 32" fill="white"><path d="M10 0 0 16l10 5 10-5zM0 18l10 14 10-14-10 6z"/></svg></span>':'<span class="coin">₿</span>'
 export const tabs=symbol=>Object.keys(coins).map(s=>'<button data-coin="'+s+'" aria-pressed="'+(s===symbol)+'">'+logo(s)+s+'</button>').join('')
@@ -43,13 +44,7 @@ export function phaseText(d) {
   return (up?'涨':'跌')+'段从 '+jst(p.start)+' 的 '+priceText(p.origin,d.symbol)+' 开始，'+(up?'最高':'最低')+'到 '+priceText(p.extreme,d.symbol)+'。'+
     (up?'跌破':'涨破')+'掉头价 '+priceText(p.turn,d.symbol)+'，才算这一段'+(up?'涨':'跌')+'完。碰到就换段。'
 }
-function explain(d,r,i,m){
-  if(!r.side)return esc(m.source)+' · '+time(m.time)+'。现价每次变化，重新计算距离、概率和时间。'
-  if(r.step===4){
-    const active=d.phase.side===r.side
-    return '<p>'+phaseText(d)+'</p><p>'+(active?'这一段再创'+(r.side>0?'新高':'新低'):'先掉头，再估计下一段停在哪')+
-      '。概率指'+(active?'先刷新本段极值':'先掉头')+'的机会。大字是中间价，小字是 75% 到 25% 的价位范围，未必在第三步之外。用时按到中间价估算。</p>'
-  }
+function explain(d,r,i){
   const opposite=d.rows.find(row=>row.side===-r.side&&row.price===d.bounds[r.side>0?1:0])??d.rows[r.side>0?5:3],next=d.rows[i-r.side]
   const parts=[]
   if(d.direction&&r.step===1&&r.side!==d.direction&&r.probability>.5)
@@ -65,20 +60,6 @@ function explain(d,r,i,m){
   parts.push('限 '+duration(30,d.layer)+'，先到这里，且没先到另一边第一步。')
   return parts.map(p=>'<p>'+p+'</p>').join('')
 }
-export const honesty=[
-  '历史回放不计入上线战绩。日本时间 2020-01-01 09:00 至 2026-12-31 09:00 前，跳过两段保留期。BTC 和 ETH 合计，乙版按本层收盘判断，先走完上下两倍波动的一边结算，同小时两边都到用分钟线分先后。',
-  '每次按目标价成交，双边共扣 32 基点和持有期间的资金费。早期缺结算标记价时按币安同一合约 8 小时标记线的开盘价估计。100 基点等于 1%。',
-  '小层 3,719 次，对 53.13%，每次净 −20.49 基点。只看远近，不够付手续费。',
-  '中层 1,061 次，对 57.78%，每次净 +57.94 基点。大层 151 次，对 58.28%，每次净 +257.82 基点。',
-  '2023-01-06 09:00 至 2025-06-28 09:00 前，三层都亏。每次净收益小层 −24.25、中层 −4.57、大层 −71.81 基点。权重参考了这段历史，回放不能代替后续实绩。',
-  '另用第 3 版逐分钟复算。2026-09-01 09:00 至 2026-12-30 09:00 前，两币三层合计，一直看多对了 147/357 次（41.18%）。触到六步中估算强平最厚的一档后，从下一分钟比较顺向和反向各半倍波动，继续走的有 51/116 次（43.97%）。不计同分钟两边都到或未判完的样本。'
-].map(line=>'<p>'+line+'</p>').join('')
-export function historyText(record){
-  const score=record?.score?.selected
-  return '<p>归档确认 '+(score?.count||0)+' 次，对 '+(score?.wins||0)+' 次，判不出 '+(score?.unresolved||0)+' 次。未归档的记「暂」，不计入正确率。</p><p>偏上持有、偏下空仓 '+pct(score?.returnRate,2,true)+'，一直持有 '+pct(score?.holdRate,2,true)+'。每次换手扣 0.1%。</p>'+
-    (score?.rows?'<p>各行命中　'+score.rows.map((v,i)=>['顶','↑三','↑二','↑一','现价','↓一','↓二','↓三','底'][i]+' '+v.hits+'/'+v.count).join('　')+'</p>':'')+
-    (record?.a?'<p>甲乙已配对 '+(record.score?.pairs||0)+' 次，统计量 '+number(record.score?.t,2)+'。</p>':'')+honesty
-}
 export function forecast(m,layer,open,now,loading=false,offline=false) {
   const record=m.book?.[layer],d=selected(record)
   const health=status(m,layer,now)
@@ -88,38 +69,47 @@ export function forecast(m,layer,open,now,loading=false,offline=false) {
     '<button data-layer="'+k+'" aria-pressed="'+(layer===k)+'">'+name+' <span class="'+color(other(k))+'">'+(arrow(other(k))||'—')+'</span></button>').join('')+'</nav>'
   if(fatal){
     if(loading)return '<div class="empty" role="status">正在读取行情…</div>'
-    const switcher=Object.keys(layers).some(k=>other(k)!=null)?'<div class="dir"><b>'+layers[layer]+'层数据不够</b>'+nav+'</div>':''
-    return switcher+'<div class="empty" role="status">数据不够，不下结论<small>'+esc(health.reason||'K 线不足或波动为零')+'</small></div>'
+    const switcher=m.time?'<div class="dir"><b>'+layers[layer]+'层数据不够</b>'+nav+'</div>':''
+    const since=m.snapshotAt?' · 数据停在 '+jst(m.snapshotAt):''
+    return switcher+'<div class="empty" role="status">数据不够，不下结论<small>'+esc(health.reason||'K 线不足或波动为零')+since+'</small></div>'
   }
   const detail=(key,fn)=>open===key?'<div class="detail">'+fn()+'</div>':''
   const disclosure=key=>' data-open="'+key+'" aria-expanded="'+(key===open)+'"'
   const last=record.score?.selected?.last??[]
-  const flags=[]
-  if(d.direction&&d.probability<.52)flags.push('几乎对半')
-  if(m.snapshotAt&&now-m.snapshotAt>4500000)flags.push('数据停在 '+time(m.snapshotAt))
-  if(firstTouchNote(d))flags.push(firstTouchNote(d))
-  if(m.waiting)flags.push('分钟线未补齐，保留上次判断')
-  if(record.web)flags.push('网页算的')
-  if(d.lastBar?.source?.includes('换算'))flags.push('K 线换算')
-  if(offline)flags.push('断网 · '+time(m.time))
-  flags.push(...health.warnings)
-  let html='<div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+signalText(d)+'</span><small>'+time(d.at)+' 算</small></button>'+nav+'</div>'+
-    '<div class="note'+(flags.join(" ").length>27?" long":"")+'">'+flags.map(f=>'<span>'+f+'</span>').join('')+'</div>'+detail('direction',()=>directionDetail(d))+
-    '<div class="grid labels"><span>阶段</span><span>价位</span><span>距现价</span><span>概率 / 只看远近</span><span>大约多久</span></div>'
+  const map=mapFor(m,now),stamp=freshness(m,now,map)
+  const flags=[firstTouchNote(d),movementText(d),m.waiting?'分钟线未补齐，保留上次判断':'',
+    d.lastBar?.source?.includes('换算')?'K 线换算':'',offline?'断网 · '+time(m.time):'',...health.warnings].filter(Boolean)
+  const turn=d.phase.side>0?d.rows[0]:d.rows[8]
+  const direction=d.phase.side>0?'反弹':'下跌'
+  const touch=nextTouch(d)
+  const route=(r,i)=>'<div class="chance"><span class="'+color(r.side)+'">'+(i?'或先到':'先到')+(r.side>0?'上面':'下面')+'</span>'+
+    '<b>'+number(r.price)+'</b>'+(d.direction?'<b>'+pct(r.probability)+'</b>':'')+'<span>只看远近 '+pct(r.neutral)+'</span></div>'
+  const pile=(series,side)=>{
+    const p=series.piles[0],ref=aftershock(m.symbol,side,p?.price)
+    return '<div class="pile"><b class="'+color(side)+'">'+(side<0?'往下':'往上')+'</b><div><strong>'+pileText(p,m.symbol)+'</strong><small>'+ref.brief+'</small></div></div>'
+  }
+  let html='<div id="overview"><div class="dir"><button id="direction"'+disclosure('direction')+'><span class="'+color(d.direction)+'">'+signalText(d)+'</span><small>'+(d.direction?'历史样本':'六步价位')+'</small></button>'+nav+'</div>'+
+    detail('direction',()=>directionDetail(d)+'<p>方向判断时间 '+jst(d.at)+'。中层依据历史样本，详见战绩。</p>')+
+    '<button class="phase"'+disclosure('invalid')+'><span class="phase-title"><strong>'+direction+'还没走完</strong><span>估计停在 <b>'+number(turn.price)+'</b></span></span>'+
+      '<span class="turn">'+turnText(d)+'</span><small class="invalid">'+invalidText(d)+'</small></button>'+
+    detail('invalid',()=>'<p>'+phaseText(d)+'</p>'+[d.rows[0],d.rows[8]].map(r=>'<p>阶段'+(r.side>0?'顶':'底')+' '+number(r.price)+'，中间范围 '+rangeText(r)+'，'+(r.side===turn.side?'续创新极值':'先掉头')+'的机会 '+pct(r.probability)+'。</p>').join('')+
+      (d.direction?'<p>判断作废价最初离现价两倍波动，每根 K 线收盘时只往现价收。碰到就重算。</p>':''))+
+    '<div class="chances">'+(touch.length?touch.map(route).join(''):'还没有可用的界限')+
+      (flags.length?'<small>'+flags.join(' · ')+'</small>':'')+'</div>'+
+    '<div class="bursts"><div class="cap">连环强平 · 第一堆 <span>从爆完那小时收盘算涨跌</span></div>'+
+      pile(map.down,-1)+pile(map.up,1)+'</div>'+
+    '<div class="stamp'+(stamp.includes('停在')||stamp.includes('旧了')?' warn':'')+'">'+esc(stamp)+'</div></div>'+
+    '<div class="grid labels"><span>六步</span><span>价位</span><span>距现价</span><span>'+(d.direction?'概率 / ':'')+'只看远近</span><span>大约多久</span></div>'
   html+=d.rows.map((r,i)=>{
-    const k='row'+i
-    const note=switchText(r)||(i===4&&movementText(d))
-    const price=r.side?number(r.price):priceText(r.price,m.symbol)
-    return '<button class="grid level '+(r.end?'edge':r.side?'':'current')+(note?' changed':'')+'"'+disclosure(k)+'>'+
+    if(!r.step||r.step>3)return ''
+    const k='row'+i,note=switchText(r)
+    return '<button class="grid level'+(note?' changed':'')+'"'+disclosure(k)+'>'+
       '<span class="name '+color(r.side)+'"><i>'+arrow(r.side)+'</i>'+rowNames[i]+'</span>'+
-      '<span class="price">'+price+(r.near?'<small>'+rangeText(r)+'</small>':'')+'</span>'+
-      '<span class="'+color(r.side)+'">'+pct(r.change,r.side?1:0,true)+'</span>'+
-      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+pct(r.probability)+'<small class="neutral"> / '+pct(r.neutral)+'</small>'+'</b><span class="eta">'+(r.side?duration(r.units,layer):'现在')+'</span>')+
-      (note?'<small class="switch">'+note+'</small>':'')+'</button>'+detail(k,()=>explain(d,r,i,m))
+      '<span class="price">'+number(r.price)+'</span><span class="'+color(r.side)+'">'+pct(r.change,1,true)+'</span>'+
+      (r.touched?'<span class="wait">已碰到，等确认</span>':'<b>'+(d.direction?pct(r.probability)+'<small class="neutral"> / '+pct(r.neutral)+'</small>':pct(r.neutral))+'</b><span class="eta">'+duration(r.units,layer)+'</span>')+
+      (note?'<small class="switch">'+note+'</small>':'')+'</button>'+detail(k,()=>explain(d,r,i))
   }).join('')
-  html+='<button class="line"'+disclosure('invalid')+'>'+shield+'<span>'+turnText(d)+'<small>'+invalidText(d)+'</small></span>'+chevron+'</button>'+
-    detail('invalid',()=>'<p>最初离现价两倍波动，每根 K 线收盘时只往现价收。碰到就重算，新方向可能和原来一样。</p>')+
-    '<button class="line"'+disclosure('history')+'>'+history+(last.length?'<span>'+layers[layer]+'层最近 '+last.length+' 次，对了 <b>'+last.reduce((a,b)=>a+b,0)+'</b> 次</span><span class="end">已确认</span>':'<span>'+layers[layer]+'层还没有判完的</span>')+chevron+'</button>'+
-    detail('history',()=>historyText(record))
+  html+='<button class="line"'+disclosure('history')+'>'+history+(last.length?'<span>'+layers[layer]+'层最近 '+last.length+' 次，对了 <b>'+last.reduce((a,b)=>a+b,0)+'</b> 次</span>':'<span>'+layers[layer]+'层'+(layer==='4h'?'还没有判完的':'不判方向')+' · 战绩与回放</span>')+chevron+'</button>'+
+    detail('history',()=>historyText(record,m,layer)+backtestText())
   return html
 }
