@@ -16,8 +16,8 @@ const inputs = { symbol: 'BTC', layer: '4h', time, price: 50000, bars: makeBars(
 const initial = calculate(inputs)
 const update = (previous, price, options = {}) => calculate({ ...inputs, previous, price, time: previous.time + M, ...options })
 
-test('版本三阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
-  assert.equal(ALGORITHM_VERSION, 3)
+test('版本四阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
+  assert.equal(ALGORITHM_VERSION, 4)
   const model = table({ price: 50000, sigma: .03, s: .2, up: [51500, 53500, 55500], down: [48800, 47000, 45200] })
   const { rows, z, routes, invalid } = model
   const probabilities = [1, .222441851970702, .294651318393661, .473379004774777, 1,
@@ -61,7 +61,7 @@ test('近格、远格同一分母，零偏向、临碰到、长时间未到都�
 })
 
 test('固定输入可重算，三层用 180 个收益率的总体标准差，ETH 取双币 m 平均', () => {
-  for (const [layer, weight] of Object.entries({ '1h': .25, '4h': .45, '1d': .40 })) {
+  for (const [layer, weight] of Object.entries({ '1h': 0, '4h': .45, '1d': 0 })) {
     const bars = makeBars(layer)
     const btc = calculate({ ...inputs, layer, bars })
     near(btc.sigma, .01 * Math.sqrt(6))
@@ -104,11 +104,13 @@ test('720 整点按半个并列名次算分位，甲只在中层生效', () => {
   for (const layer of ['1h', '1d']) assert.equal(calculate({ ...inputs, layer, bars: makeBars(layer), rank: .8 }).version, 'B')
 })
 
-test('小幅反向沿用原方向且显示 50%，作废后立即解除限制', () => {
+test('小幅反向分值为零时不下方向判断，作废后解除限制', () => {
   const bars = makeBars('4h', -.00009, 1)
   const held = update(initial, 50000, { bars })
-  assert.equal(held.direction, 1)
-  assert.equal(held.probability, .5)
+  assert.equal(held.direction, 0)
+  assert.equal(held.probability, null)
+  assert.equal(held.invalid,null)
+  assert.equal(score(null,held,{t:time,h:50000,l:50000}).pending,undefined)
   const reset = update(initial, 50000, { bars, low: initial.invalid })
   assert.equal(reset.event, 'invalid')
   assert.equal(reset.direction, -1)
@@ -116,23 +118,23 @@ test('小幅反向沿用原方向且显示 50%，作废后立即解除限制', (
   const strong = update(initial, 50000, { bars: makeBars('4h', -.001, 1) })
   assert.equal(strong.direction, -1)
   const zero = calculate({ ...inputs, bars: makeBars('4h', 0) })
-  assert.equal(zero.s, .01)
+  assert.equal(zero.s, 0)
 })
 
-test('只累计同侧三类被迫成交，按美元加权对数均值定格，弱格退到技术位', () => {
+test('三类各自选最厚格，各自过线后优先最近一格，弱格退到技术位', () => {
   const sigma = initial.sigma
   const point = (d, usd, kind, side = 1) => ({ price: 50000 * Math.exp(d * sigma), usd, kind, side })
   const points = [point(.85, 100, 'estimate'), point(.92, 200, 'whale'), point(.99, 300, 'loan'), point(.95, 30000, 'whale', -1)]
   const d = calculate({ ...inputs, points })
-  const expected = 50000 * Math.exp(sigma * (.85 + 2 * .92 + 3 * .99) / 6)
+  const expected = 50000 * Math.exp(sigma * .85)
   const level = d.up[0]
   assert.equal(level.price, Math.round(expected / 50) * 50)
-  assert.equal(level.source, '被迫成交')
+  assert.equal(level.kind, 'estimate')
   assert.deepEqual(level.amounts, { estimate: 100, whale: 200, loan: 300 })
   assert.equal(level.chosen, 1)
-  near(level.threshold, 1.2 * 600 * .225 / 3.9)
+  assert.equal(level.pickedAt,time)
   const daily = Array.from({ length: 3 }, () => ({ h: 50800, l: 49100, c: 50000 }))
-  const thin = calculate({ ...inputs, daily, points: [...points, point(4.4, 1e5, 'loan')] })
+  const thin = calculate({ ...inputs, daily, points: [...points, ...['loan','estimate','whale'].map(k=>point(4.4,1e5,k))] })
   assert.equal(thin.up[0].source, '3 天前高')
   assert.equal(thin.up[0].price, 50800)
   assert.equal(thin.down[0].price, 49100)
@@ -145,7 +147,12 @@ test('触碰后等确认，确认越过 0.1σ 挪一格，现价越过 0.5σ 一
   assert.equal(touch.at, initial.at)
   assert.ok(touch.rows[3].touched)
   assert.equal(touch.rows[3].probability, null)
-  assert.equal(touch.rows[5].probability, null)
+  assert.ok(touch.rows[5].probability>0)
+  assert.equal(touch.bounds[0],second.price)
+  near(touch.rows[2].probability+touch.rows[5].probability,1)
+  near(touch.routes.reduce((n,v)=>n+v,0),1)
+  const check=table({...touch,up:[second.price,third.price,third.price+500]})
+  near(touch.rows[5].probability,check.rows[5].probability)
   assert.equal(touch.up[0].price, first.price)
   const back = update(touch, 50000)
   assert.ok(back.rows[3].touched)

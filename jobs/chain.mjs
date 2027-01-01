@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { mapLimit, unzip, request, hyperInfo } from './markets.mjs'
-import { borrowers } from './chain-index.mjs'
+import { FIRST, borrowers, rebuild } from './chain-index.mjs'
 import { ethTotal, lending, rpc } from './chain-evm.mjs'
 import { okx, hyperliquid, blockstream, mempool } from '../site/venues.js'
 import { H as HOUR, D as DAY, jst } from '../site/config.js'
@@ -43,8 +43,7 @@ async function leaders(previous, now) {
   const addresses = rows.filter(row=>/^0x[0-9a-f]{40}$/i.test(row.ethAddress) && Number(row.accountValue)>0)
     .sort((a,b)=>Number(b.accountValue)-Number(a.accountValue)).slice(0,500).map(row=>row.ethAddress.toLowerCase())
   if (addresses.length!==500) throw Error('排行榜不足 500')
-  const all = [...new Set([...(previous?.all??[]),...addresses])]
-  return {addresses,all,at:now,published:Date.parse(response.headers.get('last-modified'))||now}
+  return {addresses,at:now,published:Date.parse(response.headers.get('last-modified'))||now}
 }
 
 export function whaleRisk(position, prices) {
@@ -93,12 +92,12 @@ export function addressesByReserve(csv) {
 
 // https://github.com/okx/proof-of-reserves#reserves
 async function exchangeList(previous, now) {
-  if (inPeriod(previous?.at,now,DAY)) return previous
+  if (previous?.BTC && inPeriod(previous.at,now,DAY)) return previous
   const source=okx()
   const page = await (await request(source.reserves)).text()
   for (const url of source.reserveLinks(page)) {
     const stamp = url.match(/_(\d{8})/)[1]
-    if (previous?.stamp===stamp) return {...previous,at:now}
+    if (previous?.BTC&&previous.stamp===stamp) return {...previous,at:now}
     try {
       const csv = unzip(await (await request(url,{signal:AbortSignal.timeout(45000)})).arrayBuffer(),160000000)
       const addresses = addressesByReserve(csv)
@@ -135,7 +134,8 @@ async function flows(previous,now) {
   for (const coin of coins) {
     if (!exchange?.[coin]?.length) continue
     // A change of constituents must not appear as a deposit or withdrawal.
-    const same = previous?.exchange?.[coin]?.join()===exchange[coin].join()
+    const same = previous?.exchange?.[coin]?.join()===exchange[coin].join() ||
+      (exchange.stamp && previous?.exchange?.stamp===exchange.stamp)
     const history = out.history[coin] = same ? (previous.history?.[coin]??[]).filter(h=>h.at>now-26*HOUR) : []
     try {
       const saved=history.find(h=>inPeriod(h.at,now,HOUR))
@@ -148,18 +148,28 @@ async function flows(previous,now) {
   return out
 }
 
-function loanSummary(loan,coin) {
+export function loanSummary(loan,coin,prices) {
   if (!loan?.reports.some(r=>!r.error)) return
-  const pools = loan.reports.map(({points,...rest})=>({
-    ...rest,...(!rest.error && totals(points.filter(p=>p.coin===coin)))
+  const incomplete=loan.index.first>FIRST||loan.index.forwardFailed||!(prices?.[coin]>0)
+  const summarize=(points,partial)=>{
+    const sums=totals(points)
+    for(const side of ['up','down'])if(!sums[side]&&partial)sums[side]=null
+    return sums
+  }
+  const pools = loan.reports.map(({points,loopUSD,loopCount,...rest})=>({
+    ...rest,...(coin==='ETH'&&{loopUSD,loopCount}),...(!rest.error &&
+      summarize(points.filter(p=>p.coin===coin),incomplete||rest.checked<rest.total))
   }))
   const points = loan.reports.flatMap(p=>p.points).filter(p=>p.coin===coin)
-  const coverage = '只含 '+jst(loan.index.since)+'（日本）以后借的'
+  const coverage = loan.index.first===FIRST ? '名单已补到 2026-03-01 09:00' :
+    '缺 2026-03-01 09:00 至 '+jst(loan.index.since)+' 之间借的人'
+  const partial=incomplete||pools.some(p=>p.error||p.checked<p.total)
+  const amounts=summarize(points,partial)
   return {
-    at:loan.at,block:loan.block,source:'Aave v3、Spark',coverage,since:loan.index.since,pools,
+    at:loan.at,block:loan.block,source:'Aave v3、Spark',coverage,since:loan.index.since,pools,partial,
     count:sum(pools,'count'),checked:sum(pools,'checked'),total:sum(pools,'total'),
-    activeUSD:sum(pools,'activeUSD'),loopUSD:sum(pools,'loopUSD'),loopCount:sum(pools,'loopCount'),
-    ...totals(points),points
+    activeUSD:sum(pools,'activeUSD'),...(coin==='ETH'&&{loopUSD:sum(pools,'loopUSD'),loopCount:sum(pools,'loopCount')}),
+    ...amounts,points
   }
 }
 
@@ -173,18 +183,23 @@ export async function collectChain({now,prices,previous}) {
   const state = previous?.state ?? {}
   const due = key=>!coins.every(c=>inPeriod(previous?.[c]?.[key]?.at,now,4*HOUR))
   const freshWhales = due('whales')
-  const freshLoans = due('loans') || coins.some(c=>!Number.isInteger(previous?.[c]?.loans?.loopCount))
-  const directory = leaders(state.leaders,now).catch(()=>null)
-  // The list advances every hour, independently of the four-hour valuation.
-  const scan = borrowers(state.index,now,rpc).catch(()=>state.index)
-  const [index,list,flow,loan,whale] = await Promise.all([
-    scan, directory, flows(state,now),
+  const old=state.index, legacy=Array.isArray(old?.Aave)
+  const freshLoans = due('loans') || !Number.isInteger(previous?.ETH?.loans?.loopCount) ||
+    (legacy && previous?.BTC?.loans?.loopUSD!=null)
+  const directory = freshWhales ? leaders(state.leaders,now).catch(()=>null) : Promise.resolve(null)
+  const scan = freshLoans ? rebuild(old,now,rpc).catch(()=>legacy?{...old,backfillFailed:true,forwardFailed:true}:null) :
+    legacy ? borrowers(old,now,rpc).catch(()=>old) : Promise.resolve(old)
+  const [index,flow,loan,whale] = await Promise.all([
+    scan, flows(state,now),
     freshLoans ? scan.then(index=>lending(index,prices)).catch(()=>null) : null,
     directory.then(list => freshWhales && list ? whaleSnapshot(list,prices) : null)
   ])
+  const {first,last,since,scanHour,backfillFailed,forwardFailed}=index??old??{}
+  const total=index?.Aave ? index.Aave.length+index.Spark.length : old?.total
+  // No wallet, ranking or reserve list leaves the process. Preserve only aggregate cursors.
   const result = {state:{
-    index,leaders:list??state.leaders,
-    exchange:flow.exchange,history:flow.history
+    index:{first,last,since,scanHour,total,backfillFailed,forwardFailed},
+    exchange:{stamp:flow.exchange?.stamp},history:flow.history
   }}
   for (const coin of coins) {
     const cached = previous?.[coin]
@@ -199,17 +214,21 @@ export async function collectChain({now,prices,previous}) {
       points.push(...cached.points.filter(p=>p.kind==='whale'))
     }
     if (freshLoans) {
-      const summary = loanSummary(loan,coin)
+      const summary = loanSummary(loan,coin,prices)
       loans = publicPart(summary)
       points.push(...bands(summary?.points??[]))
     } else {
-      loans = cached.loans
+      loans = {...cached.loans}
+      if (coin==='BTC') {
+        delete loans.loopUSD
+        delete loans.loopCount
+      }
       points.push(...cached.points.filter(p=>p.kind==='loan'))
     }
     // Changing the list's start must not misdate a cached four-hour calculation.
     if(loans && index) loans={
       ...loans,indexFirst:index.first,indexLast:index.last,indexSince:index.since,
-      indexTotal:index.Aave.length+index.Spark.length,
+      indexTotal:total,
       backfillFailed:index.backfillFailed,forwardFailed:index.forwardFailed
     }
     result[coin] = {points,whales,loans,flows:flow[coin]??null}

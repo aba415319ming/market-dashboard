@@ -257,6 +257,7 @@ test('多空人数过 8 小时切乙，链上断源只移除链上贡献',()=>{
   const m=state()
   assert.equal(selected(m.book['4h']).version,'A')
   m.ratioTime=now-8*H
+  m.oiTime=now
   m.points=['estimate','loan','whale'].map(kind=>({kind,price:52000,side:1,usd:40}))
   advance(m,m)
   assert.equal(selected(m.book['4h']).version,'B')
