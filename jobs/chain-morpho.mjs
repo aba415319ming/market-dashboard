@@ -98,7 +98,7 @@ async function snapshot(id,prices,get) {
         const page=await get(selector+(cursor?'&cursor='+encodeURIComponent(cursor):''))
         requireData(Array.isArray(page.data)&&page.cursor!==cursor&&Number(page.last_indexed_block)>0)
         block=Math.min(block??Infinity,Number(page.last_indexed_block))
-        if(!page.data.length||Number(page.data[0].borrow_assets)*unit<=100000)break
+        if(!page.data.length)break
         const live=rates.get(m.oracle_address)
         const oracle=valid(live?.price)?live:await unique('oracles/'+id+':'+m.oracle_address+'/state')
         rate=Number(oracle.price)
@@ -106,7 +106,7 @@ async function snapshot(id,prices,get) {
         requireData(valid(rate))
         for(const row of page.data) {
           requireData(address(row.borrower_address)&&row.market_id===m.market_id&&Number(row.chain_id)===id)
-          if(Number(row.borrow_assets)*unit<=100000)break
+          if(Number(row.borrow_assets)===0)continue
           if(users.has(row.borrower_address))continue
           users.add(row.borrower_address)
           const p=bluePoint({row,oracle:rate,lltv,unit,coin,side,spot})
@@ -115,7 +115,6 @@ async function snapshot(id,prices,get) {
           if(p.activeUSD)activeUSD+=p.activeUSD
           else points.push({...p,at})
         }
-        if(Number(page.data.at(-1).borrow_assets)*unit<=100000)break
         cursor=page.cursor
       }while(cursor)
       requireData(valid(at)&&at<=Date.now()+60000&&Date.now()-at<H)

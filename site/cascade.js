@@ -52,8 +52,13 @@ export function pileRows(m,series){
     '。'+(p.next?'到 '+priceText(p.next,m.symbol)+'，':'')+pushText(p))
 }
 export function loanRows(m,now){
-  return (m.loans?.large??[]).map(r=>r.protocol+' · '+r.chain+' · '+title(r.side)+' '+number(r.band)+' 一带，'+r.count+' 笔。押 '+usd(r.collateralUSD)+'，借 '+usd(r.debtUSD)+
+  const ref=m.loans?.reference
+  const check=ref?'固定核对 · '+ref.protocol+' '+ref.chain+' '+number(ref.low)+'–'+number(ref.high)+'，'+
+    (ref.count?ref.count+' 笔，押 '+usd(ref.collateralUSD)+'，借 '+usd(ref.debtUSD):ref.insufficient?'不足两笔，不列单笔':'没算')+
+    ' · '+asOf(ref.at,4*H,now)+'。不重复计入。':''
+  const rows=(m.loans?.large??[]).map(r=>r.protocol+' · '+r.chain+' · '+title(r.side)+' '+(r.low===r.high?number(r.price)+' 一带':number(r.low)+'–'+number(r.high))+'，'+r.count+' 笔。押 '+usd(r.collateralUSD)+'，借 '+usd(r.debtUSD)+
     '。强平价 '+number(r.price)+(r.protocol?.startsWith('Aave')?'，可全清价 '+(r.fullPrice?number(r.fullPrice):'没算'):'')+' · '+asOf(r.at,4*H,now))
+  return check?[check,...rows]:rows
 }
 export function cascadeHTML(m,map,now) {
   const l=m.loans,w=m.whales,real=m.extras?.liquidations
@@ -67,18 +72,20 @@ export function cascadeHTML(m,map,now) {
   }
   const matrix=[...map.up.grid].reverse().concat(map.down.grid)
   return para(['每格 1%，三类分开算。同类第一笔触发价作起点，金额是整格全爆的上限。按起点由近到远排，比较下一价之间单一市场的挂单。挂单会撤，跨市场也未必同步。','盘口 '+(m.depth?.source??'')+' · '+asOf(m.depth?.time,3*M,now)+(map.depth?'，实测 '+number(map.depth.low)+' 至 '+number(map.depth.high):'，未用')])+
-    '<p><a href="https://aave.com/help/borrowing/liquidations" rel="noopener">Aave 清算条件与小额例外</a></p>'+parts(-1)+parts(1)+'<h3>上下 15% · 各格美元金额</h3>'+
+    parts(-1)+parts(1)+'<h3>上下 15% · 各格美元金额</h3>'+
     para(['合约估算 · 币安持仓 '+shortDate(m.oiTime)+(map.sources.estimate?'':'，旧了或未补齐，没算'),'大户 · Hyperliquid '+asOf(w?.at,4*H,now),'借贷 · '+(l?.source??'')+' '+asOf(l?.at,4*H,now),'按假设杠杆估的，只用来选价位。杠杆 10、25、50、100 倍各占 35%、30%、25%、10%，维持保证金率 0.4%。空格表示没有观察到。'])+
     '<table class="matrix"><thead><tr><th>至</th><th>边界价</th><th>合约估算</th><th>大户</th><th>借贷</th></tr></thead><tbody>'+
     matrix.map(b=>'<tr class="'+(b.distance>0?'up':'down')+'"><th>'+(b.distance>0?'+':'')+b.distance+'%</th><td>'+number(b.end)+'</td>'+
       Object.keys(labels).map(k=>'<td>'+(b[k]?money(b[k].usd):map.sources[k]?'—':'没算')+'</td>').join('')+'</tr>').join('')+
-    '</tbody></table><h3>合计借款至少 2,000 万美元</h3>'+
-    para(['同链、同协议、同方向分组。BTC 每 500 美元、ETH 每 10 美元一档，按债务加权，金额和价位均取近似值。Aave 健康度低于 1、高于 0.95 时通常最多清一半，达到 0.95 或更低可全清。',...loanRows(m,now),!l?.large?.length?'当前样本没有可列出的合计。':'',
-      l?.coverage,l?.backfillFailed?'补名单中断，下一轮继续。':'',l?.forwardFailed?'最新借款人尚未补全。':'',
+    '</tbody></table><h3>借款核对与 2,000 万美元以上的大额借款</h3>'+
+    para(['同链、同协议、同方向先取借款最多的区间，每笔只计一次。BTC 触发价相隔不超过 500 美元，ETH 不超过 10 美元。区间向外取整，强平价按借款加权。固定核对区间单列，不受金额门槛限制。Aave 健康度低于 1、高于 0.95 时通常最多清一半，达到 0.95 或更低可全清。',...loanRows(m,now),!l?.large?.length?'当前样本没有可列出的合计。':'',
+      l?.coverage,'Aave 和 Spark 只查债务超过 10 万美元、抵押至少 2,000 美元的账户。BTC 和 ETH 视为同比例变动，其他价格不变。Morpho 只查列名市场里单边涉及 BTC 或 ETH 的借款。',
+      l?.backfillFailed?'补名单中断，下一轮继续。':'',l?.forwardFailed?'最新借款人尚未补全。':'',
       '借贷清算 · '+both(l)+(l?.partial?'，仅已查部分':'')+'。'+asOf(l?.at,4*H,now),
       ...l?.pools?.map(p=>p.name+' · '+asOf(p.at,4*H,now)+'　'+(p.error?'没取到':'查 '+number(p.checked)+' / '+number(p.total)+(p.protocol==='Morpho'?' 个市场，':' 户，')+both(p)))??[],
       m.symbol==='ETH'?'ETH 循环借贷 '+usd(l?.loopUSD)+'，'+(l?.loopCount!=null?number(l.loopCount)+' 户':'没算'):'',
       '大户 · '+both(w)+'。Hyperliquid 已查 '+number(w?.checked)+' / '+number(w?.total)+' 户，统计强平价在 30% 以内的仓位。名单 '+shortDate(w?.listAt)])+
+    '<p><a href="https://aave.com/help/borrowing/liquidations" rel="noopener">Aave 清算条件与小额例外</a></p>'+
     '<h3>近 24 小时实际强平 · '+asOf(real?.time,2*H,now)+'</h3>'+
     para([['Gate 成交价','gate'],['OKX 公开抽样破产价','okx']].map(([name,k])=>{
       const r=real?.value?.[k]

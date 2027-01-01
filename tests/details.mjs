@@ -49,7 +49,7 @@ try{
     await until('navigator.serviceWorker.controller!=null',20000)
     const shells=await evaluate('caches.keys().then(keys=>keys.filter(k=>k.startsWith("market-shell-")))')
     assert.equal(shells.length,1)
-    assert.equal(shells[0],'market-shell-4-cascade')
+    assert.equal(shells[0],'market-shell-4-pools')
     console.log('旧缓存清除，只保留',shells[0])
     await call('Network.enable')
     await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:-1,uploadThroughput:-1})

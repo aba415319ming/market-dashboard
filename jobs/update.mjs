@@ -8,7 +8,7 @@ import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
 import {markdown} from './report.mjs'
 import {coins,H,M} from '../site/config.js'
-import {selected} from '../site/engine.js'
+import {selected,batchTime} from '../site/engine.js'
 import {table} from '../site/rules.js'
 import assert from 'node:assert/strict'
 
@@ -46,7 +46,7 @@ const [markets,background]=await Promise.all([collectMarkets({now,previous:previ
 for(const [s,m] of Object.entries(markets))m.extras.background=background[s]
 const chain=await getChain(markets)
 const needRefresh=Object.entries(markets).some(([s,m])=>!m.time||Date.now()-m.time>=M||
-  Math.floor(Date.now()/H)!==Math.floor(m.time/H)||[chain[s]?.whales,chain[s]?.loans].some(r=>r?.at>m.time))
+  Math.floor(Date.now()/H)!==Math.floor(m.time/H)||[chain[s]?.whales,chain[s]?.loans].some(r=>batchTime(r)>m.time))
 if(needRefresh)await Promise.all([refreshMarkets(markets),...Object.values(markets).map(async m=>{
   m.depth=await loadDepth(m.symbol)??m.depth
 })])

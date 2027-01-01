@@ -85,3 +85,11 @@ test('整点后第一分钟也需要高低。可以用已经实收的推送补�
   assert.equal(m.oiReady,true)
   assert.ok(m.points.every(p=>p.price<97||p.price>102))
 })
+test('相同的代币报价可以对应不同批借贷估值，迟到的快照只更新仓位',()=>{
+  const m={price:100,time:now+M,book:{'4h':{}},points:[point(98,20,'loan')],loans:{at:now-H,valuedAt:now-M}}
+  const incoming={...m,time:now,points:[point(97,200,'loan')],loans:{at:now-H,valuedAt:now}}
+  const merged=baseline(m,incoming)
+  assert.equal(merged.time,now+M)
+  assert.deepEqual(merged.points,incoming.points)
+  assert.equal(sourceTimes(incoming,now-1).loan,null)
+})
