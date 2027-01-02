@@ -3,8 +3,9 @@ import { coins, span, M, H as HOUR } from './config.js'
 const WEIGHT = { '1h': 0, '4h': .45, '1d': 0 }
 const positive = x => Number.isFinite(x) && x > 0
 const bounded = x => Math.min(1, Math.max(0, x))
-const amounts = () => ({ estimate: 0, whale: 0, loan: 0 })
-const kinds = ['estimate','whale','loan']
+const amounts = () => ({ estimate: 0, whale: 0, loan: 0, okx: 0, gate: 0 })
+export const contracts = {estimate:'binance',okx:'okx',gate:'gate'}
+export const kinds = ['estimate','whale','loan','okx','gate']
 const distance = (p, from, side) => side * ln(p / from)
 const shifted = (p, d) => p * exp(d)
 const last = list => list?.[list.length - 1]
@@ -367,7 +368,7 @@ function chooseStep(anchor, side, sigma, tick, points, thresholds, refs, time, s
     }
   }
   if (kind) {
-    source = { estimate:'合约估算', whale:'链上大户', loan:'借贷清算' }[kind]
+    source = { estimate:'币安合约估算', okx:'OKX 合约估算', gate:'Gate 合约估算', whale:'链上大户', loan:'借贷清算' }[kind]
   } else {
     let near = Infinity
     for (const ref of refs) {
@@ -418,10 +419,10 @@ function ladder(previous, side, ctx) {
   const expired = result.findIndex(p=>{
     if (!p.sources || !ctx.sources) return false
     // 已补齐持仓时，只重新挑在缺持仓期间选出的后备档。
-    if (!p.kind) return !p.sources.estimate && !!ctx.sources.estimate && !p.touched
+    if (!p.kind) return !p.touched && Object.keys(contracts).some(k=>!p.sources[k]&&ctx.sources[k])
     if (!ctx.sources[p.kind]) return true
     const t=p.sources[p.kind]
-    return p.kind==='estimate' ? t < Math.floor(ctx.time/HOUR)*HOUR : ctx.time-t >= 4*HOUR
+    return contracts[p.kind] ? ctx.time-t>2*HOUR : ctx.time-t>=4*HOUR
   })
   if (expired >= 0) result.splice(expired)
   if (result.length === 3) return event==='tick'?result:markChanges()
@@ -693,45 +694,179 @@ export function settle(previous, decisionA, decisionB, minute) {
   return state
 }
 
-// 先到哪边取表中实际未触碰的界限，保留两侧未到的可能。两边都没有有效价时不猜。
-export function nextTouch(d) {
-  const rows=d.bounds.map((p,i)=>d.rows.find(r=>r.side===(i?-1:1)&&r.step<=3&&!r.touched&&r.price===p))
-  return rows.filter(r=>Number.isFinite(r?.probability)&&Number.isFinite(r.neutral))
-    .sort((a,b)=>b.probability-a.probability)
-}
-
 // 盘口由近及远，美元数累计。端点超出实测范围或落在同一聚合档时不给出推力判断。
 function between(depth,side,a,b) {
   if (!depth || (a-depth.mid)*side<0 || b>depth.high || b<depth.low || (b-a)*side<depth.tick) return null
   const rows=side>0?depth.asks:depth.bids
-  const sum=p=>rows.find(row=>side*(row[0]-p)>=0)?.[1]
-  const cost=sum(b)-sum(a)
+  // 起价向内、终价向外取盘口边界，避免漏计尚未穿过的半档。
+  const before=rows.findLast(row=>side*(row[0]-a)<=0)?.[1]??0
+  const cost=rows.find(row=>side*(row[0]-b)>=0)?.[1]-before
   return positive(cost)?cost:null
 }
 
-// 每 1% 每一类各是一堆。第一笔是触发起点，同类整格金额只是全格扫完时的上限。
-export function cascades(price, points, sources, depth) {
-  const bin=()=>Object.fromEntries(kinds.map(k=>[k,null]))
-  function route(side) {
-    const grid=Array.from({length:15},(_,i)=>({distance:side*(i+1),end:price*(1+side*(i+1)/100),...bin()}))
-    for (const p of points) {
-      const {kind,usd}=p
-      const delta=side*(p.price/price-1)
-      if (p.side!==side||!kinds.includes(kind)||!sources[kind]||!positive(usd)||!positive(p.price)||!(delta>0))continue
+// 同一格按场所、类型分别考虑。到下一堆之前能触发的金额须过 10 万美元。
+// 每个价格只允许花掉此前已触发的金额，不能以更远处的仓位支付眼前的挂单。
+export const pileMinimum=100000
+export function cascades(price,points,sources,depth){
+  function route(side){
+    const grid=Array.from({length:15},(_,i)=>({distance:side*(i+1),end:price*(1+side*(i+1)/100),
+      ...Object.fromEntries(kinds.map(k=>[k,null]))}))
+    const order=(a,b)=>side*(a.price-b.price)
+    for(const {price:p,kind,usd,side:d} of points){
+      const delta=side*(p/price-1)
+      if(d!==side||!kinds.includes(kind)||!sources[kind]||!positive(usd)||!positive(p)||!positive(delta))continue
       const i=Math.max(0,Math.ceil(delta*100-1e-10)-1)
-      if (i>=grid.length)continue
-      const item=grid[i][kind]??={kind,side,price:p.price,last:p.price,usd:0,time:sources[kind]}
-      if (side*(p.price-item.price)<0)item.price=p.price
-      if (side*(p.price-item.last)>0)item.last=p.price
-      item.usd+=usd
+      if(i>=15)continue
+      const bin=grid[i][kind]??={kind,side,usd:0,time:sources[kind],rows:[]}
+      bin.rows.push({price:p,usd})
+      bin.usd+=usd
     }
-    const all=grid.flatMap(b=>kinds.map(k=>b[k]).filter(Boolean)).sort((a,b)=>side*(a.price-b.price))
-    const piles=all.slice(0,3).map(item=>{
-      const next=all.find(p=>side*(p.price-item.price)>0)
+    const all=grid.flatMap(b=>kinds.map(k=>b[k]).filter(Boolean))
+    for(const item of all){
+      item.rows.sort(order)
+      item.price=item.rows[0].price
+    }
+    all.sort(order)
+    const piles=all.map(item=>{
+      const next=all.find(p=>order(p,item)>1e-8&&p.usd>=pileMinimum)
       const cost=next?between(depth,side,item.price,next.price):null
-      return {...item,change:item.price/price-1,next:next?.price??null,cost,enough:cost===null?null:item.usd>=cost}
+      let usd=0,reachable=0,blocked=false
+      for(const row of item.rows){
+        if(next&&order(row,next)>=0)break
+        const step=order(row,item)
+        const required=step>0?between(depth,side,item.price,row.price):0
+        if(required!=null&&required>reachable)blocked=true
+        // 同一盘口档内不推断成交先后。只能确认最先触发的价。
+        if(!blocked&&required!=null)reachable+=row.usd
+        usd+=row.usd
+      }
+      const enough=cost===null?null:reachable>=cost
+      return {kind:item.kind,side,price:item.price,time:item.time,change:item.price/price-1,
+        usd,reachable,next:next?.price??null,cost,enough,qualified:enough&&reachable>=pileMinimum}
     })
-    return {grid,piles}
+    for(const item of all)delete item.rows
+    const first=piles.find(p=>p.qualified)??null
+    return {grid,piles:piles.slice(0,3),first}
   }
   return {down:route(-1),up:route(1)}
+}
+
+export function phaseFacts(phase,price,seen={}){
+  const {side,extreme,origin,turn}=phase
+  const low=Math.min(price,seen.l??price),high=Math.max(price,seen.h??price)
+  const pivot=side>0?low:high
+  const edge=side>0?Math.max(extreme,high):Math.min(extreme,low)
+  return {side,origin,turn,extreme:edge,change:price/edge-1,broken:side*(pivot-origin)<0,turned:side*(pivot-turn)<=0}
+}
+// t 是分钟开盘；提醒时间使用收盘。前 6 小时必须连续，当前分钟不参与边界计算。
+export function breakoutSignals(books,from,end) {
+  const indexed=['BTC','ETH'].map(s=>({
+    futures:new Map((books[s]?.futures??[]).map(row=>[row.t,row])),
+    spot:new Map((books[s]?.spot??[]).map(row=>[row.t,row]))
+  }))
+  const events=[]
+  for(let time=from;time<=end;time+=M){
+    const t=time-M
+    let side
+    for(const {futures,spot} of indexed){
+      const row=futures.get(t),sign=row?.flow
+      if(!(sign===1||sign===-1)||spot.get(t)?.flow!==sign||(side&&sign!==side)){side=0;break}
+      side=sign
+      for(let j=1;j<=360;j++){
+        const b=futures.get(t-j*M)
+        if(!b||!(b.l>0&&b.h>=b.l)||!(sign>0?row.h>b.h:row.l<b.l)){side=0;break}
+      }
+      if(!side)break
+    }
+    if(side)events.push({id:'break-'+time,kind:'break',time,side,title:'两币同破 6 小时'+(side>0?'新高':'新低')+'，现货与合约主动'+(side>0?'买入':'卖出')+'同向'})
+  }
+  return events
+}
+
+// 仅为提醒。一个小时内油价相对变动至少 2%，或同一预测合约的“是”价格变动至少 5 个百分点。
+export function riskJumps(oil,odds,now){
+  const result=[]
+  for(const item of [oil,...odds]){
+    if(!item||!Number.isFinite(item.change)||!(item.time<=now&&now-item.time<item.ttl))continue
+    const isOil=item.kind==='oil'
+    if(Math.abs(item.change)+1e-12<(isOil ? .02 : .05))continue
+    const move=(item.change>0?'+':'')+(item.change*100).toFixed(1)+(isOil?'%':'个百分点')
+    const title=item.label+(isOil?'':'赔率')+' 1小时 '+move
+    result.push({kind:item.kind,id:item.kind+'-'+Math.floor(item.time/HOUR),time:item.time,title})
+  }
+  return result
+}
+
+// 同一币种同一小时只锁一次。中层 σ 是六根四小时线的波动，按题目时长缩放。
+// 只把距离取整一次，上下同样多的最小跳动。中性题轮流选边，不冒充有效信号。
+export function prepareQuestion(d, price, start, hours, algorithmVersion) {
+  if (!d?.ok || d.layer !== '4h' || !positive(price) || !positive(d.sigma) ||
+      ![4,24].includes(hours) || !Number.isSafeInteger(start)) return null
+  const symbol = d.symbol, precision = symbol === 'BTC' ? 10 : 100
+  const base = Math.round(price * precision)
+  const offset = Math.max(1, Math.round(base * d.sigma * Math.sqrt(hours / 24)))
+  if (offset >= base) return null
+  const hour = Math.floor(start / HOUR)
+  const neutral = d.direction === 0
+  const direction = neutral ? ((hour + Number(symbol === 'ETH')) % 2 ? -1 : 1) : d.direction
+  const probability = neutral ? .5 : d.probability
+  if (Math.abs(direction) !== 1 || !(probability >= .5 && probability <= 1)) return null
+  return {id:symbol+'-'+hour+'-'+hours+'h', symbol, algorithmVersion, hours, start,
+    expires:start+hours*HOUR, price:base/precision, up:(base+offset)/precision, down:(base-offset)/precision,
+    direction, probability, neutral, version:d.version, at:d.at, sigma:d.sigma}
+}
+
+// 只读已经公布的连续分钟。发题当分钟的高低可能发生在发题前，只认之后的成交与收盘。
+// 极值同分钟双穿时除非开盘已越界，否则顺序未知。未到期不计作漏判。
+export function checkQuestion(q, bars, quote, now, observed) {
+  const end = Math.min(now, q.expires ?? now)
+  let archived = true
+  const side = p => p >= q.up ? 1 : p <= q.down ? -1 : 0
+  const result = (s,t,source) => ({side:s,end:t,source,archived,
+    outcome:s === 0 ? 'ambiguous' : s === q.direction ? 'right' : 'wrong'})
+  if (end <= q.start) return null
+  // 真实分钟还没回来时，仅允许期限内亲见的成交暂记，等连续归档复核。
+  const live = () => {
+    if (observed || !quote || quote.stale || !positive(quote.price) ||
+        !(quote.time>q.start && quote.time<=end) || !side(quote.price)) return null
+    archived=false
+    return {...result(side(quote.price),quote.time,quote.source),trade:true}
+  }
+  for (let t=Math.floor(q.start/M)*M; t+M<=end; t+=M) {
+    const b=bars.get(t)
+    if (!b || !positive(b.l) || !positive(b.h) || b.l>b.h) return live()
+    if (b.source!=='币安归档') archived=false
+    if (t<q.start) {
+      if (observed && observed.end>=t && observed.end<t+M &&
+          (observed.side===1 ? b.h>=q.up : b.l<=q.down))
+        return result(observed.side,observed.end,b.source)
+      if (!positive(b.c)) return null
+      if (side(b.c)) return result(side(b.c),t+M,b.source)
+      continue
+    }
+    const up=b.h>=q.up, down=b.l<=q.down
+    if (!up && !down) continue
+    const open=positive(b.o) && b.o>=b.l && b.o<=b.h ? side(b.o) : 0
+    return result(up && down ? open : up ? 1 : -1,t,b.source)
+  }
+  const tail=Math.floor(end/M)*M
+  if (observed && observed.end>=tail && observed.end<=end) {
+    const b=bars.get(tail)
+    if (!b || tail+M>now || b.source!=='币安归档') return null
+    if (observed.side===1 ? b.h>=q.up : b.l<=q.down)
+      return result(observed.side,observed.end,b.source)
+  }
+  const trade=quote?.time>=tail && live()
+  if (trade) return trade
+  if (q.expires && now>=q.expires) return {side:null,end:q.expires,source:'分钟线',archived,outcome:'miss'}
+  return null
+}
+
+// 提醒以云端首次发布时的价格作起点，到期只取该时刻以前最后一根完整分钟收盘。
+export function reactionAt(alert, hours, bars, now) {
+  const end=Math.floor((alert.start+hours*HOUR)/M)*M
+  if (now<alert.start+hours*HOUR) return null
+  const b=bars.get(end-M)
+  if (!positive(b?.c) || !positive(alert.price)) return null
+  return {hours,end,price:b.c,change:b.c/alert.price-1,source:b.source,archived:b.source==='币安归档'}
 }

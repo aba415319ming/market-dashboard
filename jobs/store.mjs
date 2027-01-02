@@ -16,7 +16,10 @@ function git(args,input,bytes=false){
 const blob=bytes=>git(['hash-object','-w','--stdin'],bytes)
 const read=id=>git(['cat-file','blob',id],null,true)
 const dayPath=day=>day.slice(0,4)+'/'+day+'.jsonl'
-const identity=r=>JSON.stringify([r.symbol,r.layer,r.t,r.event??r.missing??r.reason??r.type,r.status??'已确认'])
+const tracked=r=>['question','answer','alert','reaction'].includes(r.event)
+const identity=r=>JSON.stringify(tracked(r)
+  ?[r.symbol,r.event,r.id,r.hours,r.status]
+  :[r.symbol,r.layer,r.t,r.event??r.missing??r.reason??r.type,r.status??'已确认'])
 
 function commit(name,previous,changes,message) {
   env.GIT_INDEX_FILE=join(dir,name)
@@ -54,7 +57,7 @@ function history() {
 }
 
 function append({head,days,readme}) {
-  const updates=new Map(),changes=[]
+  const updates=new Map(),changes=[],previousDays=new Map()
   let added=0
   for(const line of readFileSync(join(root,'rows'),'utf8').split('\n')){
     if(!line.trim())continue
@@ -68,6 +71,15 @@ function append({head,days,readme}) {
     }
     const update=updates.get(path),key=identity(row)
     if(update.seen.has(key))continue
+    // 同一轮可能跨 UTC 零点重跑，复核和暂记分别留一条。
+    if(tracked(row)){
+      const day=dayPath(new Date(row.t-86400000).toISOString().slice(0,10))
+      if(!previousDays.has(day)){
+        const lines=days.has(day)?read(days.get(day)).toString('utf8').split('\n'):[]
+        previousDays.set(day,new Set(lines.filter(Boolean).map(s=>JSON.parse(s)).filter(tracked).map(identity)))
+      }
+      if(previousDays.get(day).has(key)||updates.get(day)?.seen.has(key))continue
+    }
     update.seen.add(key)
     update.lines.push(line+'\n')
     added++
@@ -85,6 +97,7 @@ function append({head,days,readme}) {
   const files=[...days.keys()].sort()
   const folder=join(root,'log')
   for(const file of new Set([files[0],...files.slice(-3),...updates.keys()])){
+    if(!days.has(file))continue
     const path=join(folder,file)
     mkdirSync(dirname(path),{recursive:true})
     writeFileSync(path,read(days.get(file)))

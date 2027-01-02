@@ -1,12 +1,13 @@
-import {coins,H,M,layers,ALGORITHM_VERSION} from '../site/config.js'
+import {coins,H,M,layers,span,ALGORITHM_VERSION} from '../site/config.js'
 import {advance,batchTime,selected,status,history,changed,replayMinutes} from '../site/engine.js'
-import {estimateLiquidations,sweep} from '../site/rules.js'
+import {estimateLiquidations,sweep,contracts} from '../site/rules.js'
+import {buildMap} from '../site/cascade.js'
 import {entry} from './report.mjs'
 const keys=Object.keys(layers)
 const floor=t=>Math.floor(t/M)*M
 
 function checkpoint(m){
-  const keep=['symbol','price','time','source','book','points','whales','loans','r','ratioSource','ratioTime','oiTime','oiReady','oiSource','oiChange','funding','cursor','spike']
+  const keep=['symbol','price','time','source','book','points','whales','loans','r','ratioSource','ratioTime','oiTime','oiReady','oiSource','oiChange','interests','funding','cursor','spike']
   return Object.fromEntries(keep.map(k=>[k,m[k]]))
 }
 function delta(m,d,hash){
@@ -31,7 +32,10 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
         rows:score?.rows?.map(({count,hits,probabilitySum})=>({count,hits,probabilitySum}))}]
     }))
     const saved=reset?[]:state.saved?.[symbol]??[]
-    const {oi,bars,...meta}=market, warnings=[...(market.warnings??[])]
+    const {oi,bars,interests:input,...meta}=market, warnings=[...(market.warnings??[])]
+    const sources=input??{binance:{time:market.oiTime,ready:market.oiReady!==false,source:market.oiSource,change:market.oiChange,
+      points:market.oiReady===false?[]:estimateLiquidations(oi??[])}}
+    const interests=Object.fromEntries(Object.entries(sources).map(([k,{points,...v}])=>[k,v]))
     const log=(m,key,final)=>{
       const r=m.book[key],d=selected(r)
       if(!d?.ok)return
@@ -39,6 +43,8 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
       const line=entry(m,d,fingerprint,late)
       if(key==='4h'&&r.a?.ok)line.alternate=entry(m,d===r.a?r.b:r.a,fingerprint,late)
       if(final)line.result=r.score?.selected?.finished
+      if(m===snapshot.coins[symbol])Object.assign(line,{id:m.issue.id,inputs:m.issue.inputs})
+      else line.id=symbol+'-'+algorithmVersion+'-'+d.time
       ledger.push(line)
     }
     const end=floor(market.time??generated)
@@ -76,12 +82,19 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
         ledger.push({symbol,t,missing:'大户、借贷、公开地址余额快照缺失，未补造'})
     }
     const onchain=chain[symbol]??{}
-    const m=snapshot.coins[symbol]={...meta,symbol,versions,snapshotAt:generated,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
+    const m=snapshot.coins[symbol]={...meta,interests,symbol,versions,snapshotAt:generated,warnings,bars:history(bars,end),book:structuredClone(base?.book??{}),
       cursor,gap,spike:base?.spike,whales:onchain.whales??null,loans:onchain.loans??null,flows:onchain.flows??null,
-      points:(market.oiReady===false?[]:estimateLiquidations(oi)).concat(onchain.points??[])}
-    const since={estimate:Math.floor(end/H)*H,whale:m.whales?.at,loan:batchTime(m.loans)}
-    for(const kind of Object.keys(since)){
-      if(old&&(kind==='estimate'?old.oiTime===m.oiTime&&old.oiReady===m.oiReady:since[kind]&&since[kind]===batchTime(old[kind+'s']))){
+      points:Object.values(sources).flatMap(v=>v.ready?v.points??[]:[]).concat(onchain.points??[])}
+    const since={whale:m.whales?.at,loan:batchTime(m.loans)}
+    let changedOI=!old||reset
+    for(const [kind,name] of Object.entries(contracts)){
+      const v=interests[name]
+      since[kind]=v?.time
+      if(old?.interests?.[name]?.time!==v?.time||old?.interests?.[name]?.ready!==v?.ready)changedOI=true
+    }
+    for(const [kind,at] of Object.entries(since)){
+      const venue=contracts[kind]
+      if(!reset&&old&&at&&(venue?interests[venue].ready&&old.interests?.[venue]?.ready&&old.interests[venue].time===at:at===batchTime(old[kind+'s']))){
         m.points=m.points.filter(p=>p.kind!==kind).concat(base.points.filter(p=>p.kind===kind))
       }else{
         const rows=bars['1m'].filter(b=>b.t>=since[kind])
@@ -91,15 +104,21 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     }
     for(const k of keys)if(m.book[k]&&fixed?.book?.[k])m.book[k].score=fixed.book[k].score
     if(m.price&&!m.stale&&!gap&&generated-m.time<5*M)advance(m,snapshot.coins.BTC,{minutes:bars['1m']})
+    m.issue={id:symbol+'-'+algorithmVersion+'-'+generated,time:generated,inputs:{
+      price:m.time,ratio:m.ratioTime??null,depth:m.depth?.time??null,whales:m.whales?.at??null,loans:m.loans?.at??null,
+      funding:m.funding?.time??null,...Object.fromEntries(Object.entries(interests).map(([k,v])=>[k,v.time??null])),
+      ...Object.fromEntries(keys.map(k=>[k,m.bars[k].length?m.bars[k].at(-1).t+span[k]:null]))}}
+    m.cascade=buildMap(m,generated)
     for(const key of keys){
       const r=m.book[key],d=selected(r)
+      if(d?.ok)d.inputs={...m.issue.inputs,signal:d.at,signalRatio:d.version==='A'?d.ratioAt??null:null}
       if(!d?.ok||status(m,key,generated).reason){
         ledger.push({symbol,t:generated,layer:key,reason:status(m,key,generated).reason||'数据不够，不下结论'})
         continue
       }
       if(m.stale)continue
       if(!old||changed(r)||previous.fingerprint!==fingerprint||reset)log(m,key,false)
-      else if(old.time!==m.time||old.price!==m.price)ledger.push(delta(m,d,fingerprint))
+      else if(old.time!==m.time||old.price!==m.price)ledger.push({...delta(m,d,fingerprint),id:m.issue.id,inputs:m.issue.inputs})
     }
     // 首次报价以前的半根分钟不判分。之后的完整分钟按原始高低判，只有归档能确认。
     if(!fixed&&m.price){
@@ -108,10 +127,10 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     }
     next.checkpoints[symbol]=fixed&&checkpoint(fixed)
     next.saved[symbol]=saved.filter(item=>item.t>(fixed?.cursor??0))
-    const sample={t:generated,meta:{r:m.r,ratioTime:m.ratioTime,ratioSource:m.ratioSource,whales:m.whales,loans:m.loans,
+    const sample={t:generated,meta:{interests,r:m.r,ratioTime:m.ratioTime,ratioSource:m.ratioSource,whales:m.whales,loans:m.loans,
       oiTime:m.oiTime,oiReady:m.oiReady,oiSource:m.oiSource,oiChange:m.oiChange,funding:m.funding}}
-    if(!old||m.oiTime!==old.oiTime||m.oiReady!==old.oiReady)sample.estimates=m.points.filter(p=>p.kind==='estimate')
-    if(!old||m.whales?.at!==old.whales?.at||batchTime(m.loans)!==batchTime(old.loans))sample.points=m.points.filter(p=>p.kind!=='estimate')
+    if(changedOI)sample.estimates=m.points.filter(p=>contracts[p.kind])
+    if(!old||m.whales?.at!==old.whales?.at||batchTime(m.loans)!==batchTime(old.loans))sample.points=m.points.filter(p=>!contracts[p.kind])
     if(sample.t>(fixed?.cursor??0)&&!next.saved[symbol].some(item=>item.t===sample.t))next.saved[symbol].push(sample)
   }
   ledger.sort((a,b)=>a.t-b.t)

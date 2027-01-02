@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {H,M} from '../site/config.js'
 import {binance,gate,json} from '../site/venues.js'
-import {loadDepth,loadInterest} from '../site/interest.js'
+import {loadDepth,loadInterest} from '../jobs/interest.mjs'
 
 const end=Date.UTC(2027,0,1,6), now=end+11*M, start=end-720*H
 const hours=Array.from({length:720},(_,i)=>({t:start+i*H,h:105,l:95,c:100}))
@@ -45,21 +45,26 @@ test('优先使用归档，补最后一个整点，不取未收的小时和未�
   assert.deepEqual(f.mock.calls.map(c=>c.arguments[0]),[binance('BTC').interest(end,end+H)])
 })
 
-test('持仓过时、错币、整点缺失或小时线有缺口时，不能给出估算',async t=>{
+test('持仓两小时内可用，忽略错币、未来和错时，行情缺口不跨段估算',async t=>{
   t.mock.method(globalThis,'fetch',async()=>Response.json([{...record(end),symbol:'ETHUSDT'},record(end-1),record(end+H)]))
   const seed=hours.map(({t})=>[t,value(t)])
   const stale=await loadInterest('BTC',hours,now,seed)
   assert.equal(stale.oiTime,end-H)
-  assert.equal(stale.oiChange,null)
-  assert.equal(stale.oiReady,false)
-  assert.deepEqual(stale.oi,[])
+  assert.equal(stale.oiChange,value(end-H)/value(end-25*H)-1)
+  assert.equal(stale.oiReady,true)
+  assert.equal(stale.oi.at(-1).t,end-2*H)
+  const expired=await loadInterest('BTC',hours,now,seed.slice(0,-1))
+  assert.equal(expired.oiReady,false)
+  assert.deepEqual(expired.oi,[])
   seed.push([end,value(end)])
-  for(const [bars,samples] of [[hours.toSpliced(90,1),seed],[hours,seed.toSpliced(80,1)]]){
-    const data=await loadInterest('BTC',bars,now,samples)
-    assert.equal(data.oiTime,end)
-    assert.equal(data.oiReady,false)
-    assert.deepEqual(data.oi,[])
-  }
+  const withoutBar=await loadInterest('BTC',hours.toSpliced(90,1),now,seed)
+  assert.equal(withoutBar.oiReady,true)
+  assert.deepEqual(withoutBar.oi[0],{t:hours[90].t,oi:value(hours[91].t)})
+  assert.equal(withoutBar.oi[1].t,hours[91].t)
+  const withoutSample=await loadInterest('BTC',hours,now,seed.toSpliced(80,1))
+  assert.equal(withoutSample.oiReady,true)
+  assert.equal(withoutSample.oi[80].oi,undefined)
+  assert.equal(withoutSample.oi[80].c,hours[79].c)
 })
 
 test('受限日期、非整点和超限持仓查询不能发送',async t=>{
