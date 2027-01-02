@@ -266,12 +266,14 @@ export function table({ price, sigma, s, up, down, direction = Math.sign(s), pha
     invalid: direction ? Math.round(shifted(price, -2 * direction * sigma)) : null }
 }
 
-export function sweep(points, high, low) {
-  return points.filter(p => p.side === 1 ? p.price > high : p.price < low)
+export function sweep(points, high, low, kind='estimate') {
+  // 协议预言机直接重算账户健康度，任何交易所的高低价都不能扫掉借贷。
+  return points.filter(p => p.kind==='loan'||p.kind!==kind||(p.side===1?p.price>high:p.price<low))
 }
 
 const leverage = [[10, .35], [25, .30], [50, .25], [100, .10]]
-export function estimateLiquidations(hourly, oi = hourly) {
+export function estimateLiquidations(hourly, oi = hourly, marks = []) {
+  const ranges = new Map(marks.map(row=>[row.t,row]))
   const byTime = new Map(oi.filter(x => positive(x.oi)).map(x => [x.t, x.oi]))
   const ordered = hourly.slice().sort((a, b) => a.t - b.t)
   const bars = ordered.filter(bar => bar.t > last(ordered).t - 720 * HOUR)
@@ -280,9 +282,11 @@ export function estimateLiquidations(hourly, oi = hourly) {
     let open = []
     for (const { t, h, l, c } of bars) {
       if (![h, l, c].every(positive)) continue
+      // 成交价估计新仓成本，已存量的清算只查同所标记价。
+      const mark = ranges.get(t)
       let swept = 0
       open = open.filter(p => {
-        if (side === 1 ? p.price > h : p.price < l) return true
+        if (!mark || (side === 1 ? p.price > mark.h : p.price < mark.l)) return true
         swept += p.quantity
         return false
       })
@@ -707,7 +711,12 @@ function between(depth,side,a,b) {
 // 同一格按场所、类型分别考虑。到下一堆之前能触发的金额须过 10 万美元。
 // 每个价格只允许花掉此前已触发的金额，不能以更远处的仓位支付眼前的挂单。
 export const pileMinimum=100000
-export function cascades(price,points,sources,depth){
+export const venues={estimate:'币安永续',gate:'Gate 永续',okx:'OKX 永续',whale:'Hyperliquid 永续'}
+export function cascades(price,points,sources,books){
+  const depths=Object.fromEntries(Object.entries(venues).flatMap(([kind,source])=>{
+    const d=books?.[kind]??books
+    return d?.source===source?[[kind,d]]:[]
+  }))
   function route(side){
     const grid=Array.from({length:15},(_,i)=>({distance:side*(i+1),end:price*(1+side*(i+1)/100),
       ...Object.fromEntries(kinds.map(k=>[k,null]))}))
@@ -728,12 +737,14 @@ export function cascades(price,points,sources,depth){
     }
     all.sort(order)
     const piles=all.map(item=>{
-      const next=all.find(p=>order(p,item)>1e-8&&p.usd>=pileMinimum)
+      const depth=depths[item.kind]
+      const next=all.find(p=>p.kind===item.kind&&order(p,item)>1e-8&&p.usd>=pileMinimum)
       const cost=next?between(depth,side,item.price,next.price):null
-      let usd=0,reachable=0,blocked=false
+      let amount=0,usd=0,reachable=0,blocked=false
       for(const row of item.rows){
         if(next&&order(row,next)>=0)break
         const step=order(row,item)
+        if(step===0)amount+=row.usd
         const required=step>0?between(depth,side,item.price,row.price):0
         if(required!=null&&required>reachable)blocked=true
         // 同一盘口档内不推断成交先后。只能确认最先触发的价。
@@ -742,7 +753,7 @@ export function cascades(price,points,sources,depth){
       }
       const enough=cost===null?null:reachable>=cost
       return {kind:item.kind,side,price:item.price,time:item.time,change:item.price/price-1,
-        usd,reachable,next:next?.price??null,cost,enough,qualified:enough&&reachable>=pileMinimum}
+        amount,usd,reachable,depthAt:depth?.time??null,next:next?.price??null,cost,enough,qualified:enough&&reachable>=pileMinimum}
     })
     for(const item of all)delete item.rows
     const first=piles.find(p=>p.qualified)??null

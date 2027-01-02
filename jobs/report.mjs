@@ -41,8 +41,8 @@ export function markdown(snapshot){
       rows.push('')
     }
     rows.push('### 对错记录','',...recordLines(m),'','### 强平 · 美元','',
-      '分来源统计。首堆至少 10 万美元，且触发额足以吃掉到下一堆的盘口。',multiplierText(m.symbol).replace(/<[^>]*>/g,''),
-      ...[m.cascade.down,m.cascade.up].flatMap(series=>pileRows(m,series)),...loanRows(m,now),'',
+      '首堆只列该价金额。沿途累计至少 10 万美元，且足以吃掉同所到下一堆的盘口。',multiplierText(m.symbol).replace(/<[^>]*>/g,''),
+      ...[m.cascade.down,m.cascade.up].flatMap(series=>pileRows(m,series,now)),...loanRows(m,now),'',
       '### 数据时间','',...Object.entries(m.issue.inputs).map(([k,t])=>'- '+k+' '+jst(t)),
       ...['events','misc'].flatMap(key=>backgroundRows(m,key,now).map(plain)),'')
   }

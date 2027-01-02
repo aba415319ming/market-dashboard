@@ -41,7 +41,7 @@ export async function mobile(live,snapshot,md,frozen=false){
             return {
               rows:all('.step').map(e=>Array.from(e.cells,c=>c.textContent)),
               issue:q('#more').market.issue.id,
-              width:document.documentElement.scrollWidth,
+              at:Date.now(),width:document.documentElement.scrollWidth,
               bottom:q('.board').getBoundingClientRect().bottom,
               lines:all('#quote,nav,.line').map(e=>[e.textContent,e.scrollWidth-e.clientWidth]),
               layer:q('[data-layer][aria-pressed=true]').dataset.layer,
@@ -59,9 +59,10 @@ export async function mobile(live,snapshot,md,frozen=false){
           assert.doesNotMatch(stats.board,/偏上|偏下|先到上面|先到下面|估停|估计停在/)
           const expected=screenRows(snapshot,m,k,snapshot.generated)
           for(const s of expected)assert.ok(md.includes(s),s)
+          const visible=screenRows(snapshot,m,k,stats.at)
           for(const i of frozen?[0,2,3,4,5,6,7]:[2,4,5]){
             const actual=compact(stats.lines[i][0]).replace('已到','')
-            assert.ok(actual.includes(compact(expected[i]).replace('已到','')),actual+' 和 '+expected[i])
+            assert.ok(actual.includes(compact(visible[i]).replace('已到','')),actual+' 和 '+visible[i])
           }
           const list=six(m,k)
           assert.equal(stats.rows.length,list.length)

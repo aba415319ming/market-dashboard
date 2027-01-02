@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {H,M} from '../site/config.js'
-import {binance,gate,json} from '../site/venues.js'
+import {binance,gate,okx,json} from '../site/venues.js'
 import {loadDepth,loadInterest} from '../jobs/interest.mjs'
 
 const end=Date.UTC(2027,0,1,6), now=end+11*M, start=end-720*H
@@ -87,8 +87,8 @@ test('Gate 盘口按合约面值换算，两侧由近到远累计，合约规格
     if(url===a.depth(1))return Response.json({update:now/1000,bids:[99,95,84,80].map(quote),asks:[101,107,116,120].map(quote)})
     return miss()
   })
-  const [book]=await Promise.all([loadDepth('ETH',now),json(a.contract)])
-  assert.equal(f.mock.callCount(),2)
+  const [{gate:book}]=await Promise.all([loadDepth('ETH',now),json(a.contract)])
+  assert.equal(f.mock.calls.filter(c=>c.arguments[0]===a.contract).length,1)
   assert.deepEqual(book,{source:'Gate 永续',time:now,tick:1,mid:100,low:84,high:116,
     bids:[[99,1.98],[95,3.88],[84,5.56]],asks:[[101,2.02],[107,4.16],[116,6.48]]})
 })
@@ -101,8 +101,9 @@ test('Gate 过时改取币安 1000 档，记录实际最远价，不外推或拼
     if(url===binance('BTC').depth)return Response.json({T:now-1,bids:[9999,9998,9997,9996].map(quote),asks:[10001,10002,10003,10004].map(quote)})
     return miss()
   })
-  const book=await loadDepth('BTC',now)
-  assert.match(f.mock.calls.at(-1).arguments[0],/depth\?symbol=BTCUSDT&limit=1000$/)
+  const {estimate:book,gate:g}=await loadDepth('BTC',now)
+  assert.equal(g,undefined)
+  assert.match(f.mock.calls.find(c=>c.arguments[0]===binance('BTC').depth).arguments[0],/depth\?symbol=BTCUSDT&limit=1000$/)
   assert.deepEqual(book,{source:'币安永续',time:now-1,tick:2,mid:10000,low:9996,high:10004,
     bids:[[9999,19998],[9997,59988],[9996,79980]],asks:[[10001,20002],[10003,60012],[10004,80020]]})
 })
@@ -110,6 +111,19 @@ test('Gate 过时改取币安 1000 档，记录实际最远价，不外推或拼
 test('盘口无效或请求失败返回缺失',async t=>{
   t.mock.method(globalThis,'fetch',async url=>url===binance('ETH').depth?
     Response.json({T:now,bids:[[90,3],[99,1]],asks:[[101,1]]}):miss())
-  assert.equal(await loadDepth('ETH',now),null)
-  assert.equal(await loadDepth('BTC',now),null)
+  assert.deepEqual(await loadDepth('ETH',now),{})
+  assert.deepEqual(await loadDepth('BTC',now),{})
+})
+
+test('OKX 合约张数、Hyperliquid 币数独立换成美元，盘口不混用',async t=>{
+  const api=okx('ETH')
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if(url===api.contract)return Response.json({data:[{instId:api.id,ctValCcy:'ETH',ctVal:'0.1'}]})
+    if(url===api.depth)return Response.json({data:[{ts:String(now),bids:[[99,2]],asks:[[101,5]]}]})
+    if(init.method==='POST')return Response.json({coin:'ETH',time:now,levels:[[{px:'99',sz:'2'}],[{px:'101',sz:'5'}]]})
+    return miss()
+  })
+  const {okx:ok,whale}=await loadDepth('ETH',now)
+  assert.equal(ok.asks[0][1],50.5)
+  assert.equal(whale.asks[0][1],505)
 })

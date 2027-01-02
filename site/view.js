@@ -1,7 +1,7 @@
 import {coins,H,M,time,jst,shortDate,layers,pct,number,priceText} from './config.js'
 import {selected,sourceTimes,status} from './engine.js'
 import {phaseFacts} from './rules.js'
-import {esc,labels,money} from './cascade.js'
+import {esc,pileCurrent,pileLabel,money} from './cascade.js'
 import {breakHeadline,riskHeadline} from './risk.js'
 
 export const chevron='<i class="chevron" aria-hidden="true"></i>'
@@ -24,8 +24,9 @@ function top(m,now,live){
   const inactive=fields.filter(f=>!f[2]).map(f=>f[0])
   const oldest=fields.filter(f=>f[1]).sort((a,b)=>a[1]-b[1])[0]
   const stopped=!m.snapshotAt||now-m.snapshotAt>=75*M||m.gap||m.stale
-  const warning=!t||now-t>=5*M?'现价停算':stopped?'云端停算':inactive.length>2?inactive.length+'项停算':inactive.length?inactive.join('、').replaceAll('仓、','、')+'停算':''
-  return [priceText(price,m.symbol),stamp(t,now),oldest?'最早 '+stamp(oldest[1],now):'缺数据',warning]
+  const missing=!t||now-t>=5*M
+  const warning=missing?'现价停算':stopped?'云端停算':inactive.length>2?inactive.length+'项停算':inactive.length?inactive.join('、').replaceAll('仓、','、')+'停算':''
+  return [missing?'—':priceText(price,m.symbol),stamp(t,now),oldest?'最早 '+stamp(oldest[1],now):'缺数据',warning]
 }
 export function quote(m,now,offline,live={}){
   const [price,t,old,warning]=top(m,now,live)
@@ -41,17 +42,19 @@ function phaseLine(m,d,live){
   return (up?'涨段距高':'跌段距低')+' '+pct(Math.abs(f.change),1)+' · '+(f.broken?'已破起点 ':'起点未破 ')+number(f.origin)+
     ' · '+priceText(f.turn,m.symbol)+(f.turned?' 已到转向价':up?' 转跌':' 转涨')
 }
-function pile(m,key,live){
-  const p=m.cascade?.[key]?.first
+function pile(m,key,now){
+  const series=m.cascade?.[key],first=series?.first
+  const p=pileCurrent(first,now)&&sourceTimes(m,now)[first.kind]?first:null
   const title=key==='up'?'上方强平':'下方强平'
-  return [title,p?priceText(p.price,m.symbol)+(touched(p.price,p.side,m,live)?' 已到':''):'没有'+(!m.cascade?.depth?' · 盘口不足':''),
-    p?money(p.reachable).replace(' ','')+' 美元':'',p?labels[p.kind]:''].filter(Boolean)
+  const missing=first?'数据旧了':series?.piles?.some(x=>!x.depthAt)?'没有 · 非同所盘口':'没有'+(!m.cascade?.depth?' · 盘口不足':'')
+  return [title,p?priceText(p.price,m.symbol):missing,
+    p?money(p.amount).replace(' ','')+' 美元':'',p?pileLabel(p.kind):''].filter(Boolean)
 }
 export function screenRows(snapshot,m,layer,now,live={},risk=snapshot.risk){
   const d=selected(m.book?.[layer])
   return [top(m,now,live).filter(Boolean).join(' '),m.symbol+' · '+layerNames[layer],
     '24 小时等距先到哪边　没有可靠优势',
-    phaseLine(m,d,live),...['up','down'].map(key=>pile(m,key,live).join('　')),
+    phaseLine(m,d,live),...['up','down'].map(key=>pile(m,key,now).join('　')),
     breakHeadline(risk,now),riskHeadline(risk,now)]
 }
 export function six(m,layer,live={}){

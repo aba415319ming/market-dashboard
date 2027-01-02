@@ -1,5 +1,5 @@
 import {D,H,M} from '../site/config.js'
-import {hyperliquid,firstLive,json,permitted,request} from '../site/venues.js'
+import {articleURL,hyperliquid,firstLive,json,permitted,request} from '../site/venues.js'
 import {readBreakouts} from '../site/risk.js'
 import {riskJumps} from '../site/rules.js'
 import {eastern} from './markets.mjs'
@@ -15,7 +15,10 @@ const brief=(s)=>s.replace(/\s+/g,' ').trim()
 // https://www.cnbc.com/rss-feeds/
 const feeds=[['BBC','https://feeds.bbci.co.uk/news/world/rss.xml'],['CNBC','https://www.cnbc.com/id/100003114/device/rss/rss.html']]
 function topic(s){
-  if(/cease[- ]?fire|peace talks|truce/i.test(s))return '停火消息'
+  if(/cease[- ]?fire|peace talks|truce/i.test(s)){
+    if(/\b(?:reject|collaps|deny|deni|fail|break|broke)\w*|拒绝|破裂|否认|失败/i.test(s))return '谈判受阻'
+    return '停火消息'
+  }
   if(/\b(war|invasion|missiles?|airstrikes?|air strikes?|bombing|troops|blockade|military|strikes?|attacks?|nuclear|drone[s]?)\b/i.test(s)&&!/strikes? (a )?deal|workers? strike|labor strike/i.test(s)){
     const area=/\bIran(ian)?\b/i.test(s)?'伊朗':/\bCuba(n)?\b/i.test(s)?'古巴':/Ukraine|Russia/i.test(s)?'俄乌':''
     return area+'军事消息'
@@ -44,9 +47,10 @@ async function newsFeed([source,url],now){
     if(!fresh(time,now,D))continue
     const title=rssText(body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]??'')
     const label=topic(title)
-    if(label&&clean(title))headlines.push({time,title,topic:label,source})
+    const link=rssText(body.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1]??'')
+    if(label&&clean(title))headlines.push({time,title,topic:label,source,link:articleURL(link,source)})
   }
-  return {source,news:headlines.sort((a,b)=>b.time-a.time).slice(0,1)}
+  return {source,news:headlines.sort((a,b)=>b.time-a.time).slice(0,3)}
 }
 
 // https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
@@ -61,9 +65,10 @@ async function crude(now){
   return {kind:'oil',label:'原油',source:'Hyperliquid xyz',value:+current.c,time:current.t+M,ttl:90*M,change:prior?current.c/prior.c-1:null}
 }
 
+const region=/\b(?:Iran(?:ian)?|Israel(?:i)?|Hormuz)\b|伊朗|以色列|霍尔木兹/i
 const topics=[
-  {kind:'war',label:'战争',q:'war',match:/\b(declares? (?:a )?(?:state of )?war|declaration of war|military action|invade|invades|go to war|enter (?:a )?war)\b/i},
-  {kind:'peace',label:'停火',q:'ceasefire',match:/\bcease[- ]?fire\b/i},
+  {kind:'war',label:'战争',q:'war',region,match:/\b(declares? (?:a )?(?:state of )?war|declaration of war|military action|invade|invades|go to war|enter (?:a )?war)\b/i},
+  {kind:'peace',label:'停火',q:'ceasefire',region,match:/\bcease[- ]?fire\b/i},
   {kind:'rate',label:'利率',q:'Fed decision',match:/\bFed\b.*\b(interest rates?|rate cut|rate hike|no change)\b.*\bmeeting\b/i}
 ]
 
@@ -74,14 +79,21 @@ function choices(data){
     return Array.isArray(list)?list:[]
   }catch{return []}
 }
-async function discover({kind,q,match},now){
+async function discover({kind,q,match,region},now){
   const args=new URLSearchParams({q,events_status:'active',limit_per_type:'16',sort:'volume_24hr',ascending:'false',
     keep_closed_markets:'0',search_profiles:'false',search_tags:'false'})
-  const page=await json('https://gamma-api.polymarket.com/public-search?'+args,timeout())
+  const searches=region?['Iran','Israel','Hormuz'].map(area=>q+' '+area):[q]
+  const pages=await Promise.all(searches.map(query=>{
+    const params=new URLSearchParams(args)
+    params.set('q',query)
+    return safe(json('https://gamma-api.polymarket.com/public-search?'+params,timeout()))
+  }))
+  if(pages.every(p=>!p))return null
   const list=[]
-  for(const e of page.events??[])for(const m of e.markets??[]){
+  for(const page of pages)for(const e of page?.events??[])for(const m of e.markets??[]){
     const end=Date.parse(m.endDate)
     if(!m.active||m.closed||!m.acceptingOrders||!(end>now)||!clean(m.question)||!match.test(m.question))continue
+    if(region&&!region.test(m.question))continue
     const yes=choices(m.outcomes).indexOf('Yes')
     if(yes<0||!(m.volume24hr>0))continue
     const token=choices(m.clobTokenIds)[yes],value=choices(m.outcomePrices)[yes]
@@ -90,7 +102,7 @@ async function discover({kind,q,match},now){
       change:Number.isFinite(m.oneHourPriceChange)?m.oneHourPriceChange:null,end})
   }
   // 利率只取最近一次会议。其他题目按最近一天成交量定，比较变化始终使用同一个“是”合约。
-  return list.sort((a,b)=>(kind==='rate'?a.end-b.end:0)||b.volume-a.volume)[0]
+  return list.sort((a,b)=>(kind==='rate'?a.end-b.end:0)||b.volume-a.volume)[0]??(pages.some(p=>!p)?null:undefined)
 }
 
 // https://docs.polymarket.com/market-data/prices-order-books
@@ -107,7 +119,8 @@ async function historyOf(token,now){
 async function quote(topic,now){
   const {kind,label}=topic,base={kind,label,source:'Polymarket',ttl:90*M}
   const m=await safe(discover(topic,now))
-  if(!m)return base
+  if(m===null)return base
+  if(!m)return {...base,missing:topic.region?'无对应盘口':'没取到'}
   const series=await safe(historyOf(m.token,now))
   const x=series??m
   if(!Number.isSafeInteger(x.time)||x.time>now)return base

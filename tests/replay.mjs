@@ -61,7 +61,9 @@ function updateInputs(ctx, i, time) {
     // 只允许已收盘小时对应的持仓参与开仓，未发布的尾部不补。
     const available = oi.filter(x => x.t + H <= time && x.t >= time - 721 * H)
     ctx.oiTime = available.length ? available.at(-1).t + H : null
-    ctx.points = available.length ? estimateLiquidations(bars['1h'].slice(-720), available) : []
+    // 历史对照沿用当时的成交触价口径。
+    const observed=bars['1h'].slice(-720)
+    ctx.points = available.length ? estimateLiquidations(observed,available,observed) : []
   }
 }
 

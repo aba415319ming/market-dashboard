@@ -17,7 +17,7 @@ const initial = calculate(inputs)
 const update = (previous, price, options = {}) => calculate({ ...inputs, previous, price, time: previous.time + M, ...options })
 
 test('阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
-  assert.equal(ALGORITHM_VERSION, 5)
+  assert.equal(ALGORITHM_VERSION, 6)
   const model = table({ price: 50000, sigma: .03, s: .2, up: [51500, 53500, 55500], down: [48800, 47000, 45200] })
   const { rows, z, routes, invalid } = model
   const probabilities = [1, .222441851970702, .294651318393661, .473379004774777, 1,
@@ -188,21 +188,22 @@ test('作废优先于收盘和冲破。收盘只收紧作废价，保留未冲�
 
 test('持仓增量、两边独立扫仓、减少量扣除已扫、缺失持仓只清不增', () => {
   const bar = (i, oi, h = 100, l = 100) => ({ t: i * H, h, l, c: 100, oi })
+  const simulated = rows => estimateLiquidations(rows, rows, rows)
   const rows = [bar(0, 100), bar(1, 200)]
-  const p = estimateLiquidations(rows)
+  const p = simulated(rows)
   assert.equal(p.length, 8)
   near(p[0].price, 90.4)
   near(p[0].usd, 35 * 90.4)
   near(p[7].price, 109.6)
   near(p[7].usd, 35 * 109.6)
-  const swept = estimateLiquidations([...rows, bar(2, 180, 101)].reverse())
+  const swept = simulated([...rows, bar(2, 180, 101)].reverse())
   assert.equal(swept.length, 7)
   near(swept[0].usd, p[0].usd * .9)
   near(swept.at(-1).usd, p.at(-1).usd * 180 / 190)
-  const missing = estimateLiquidations([...rows, bar(2, 0, 101), bar(3, 300)])
+  const missing = simulated([...rows, bar(2, 0, 101), bar(3, 300)])
   assert.deepEqual(missing, sweep(p, 101, 100))
-  assert.deepEqual(estimateLiquidations([...rows, bar(721, 0)]), [])
-  near(estimateLiquidations([...rows, bar(2, 195, 101)]).at(-1).usd, p.at(-1).usd)
+  assert.deepEqual(simulated([...rows, bar(721, 0)]), [])
+  near(simulated([...rows, bar(2, 195, 101)]).at(-1).usd, p.at(-1).usd)
 })
 
 test('战绩使用上次锁定目标，双穿不计次，盈亏每次换手扣千分之一', () => {

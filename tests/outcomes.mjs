@@ -98,7 +98,8 @@ function comparison(rows) {
     const r = rows[i], past = rows.slice(i-lookback, i)
     const typical = Math.sqrt(mean(past.map(x => Math.log(x.c/x.o) ** 2)))
     if (Math.abs(Math.log(r.c/r.o)) > typical) continue
-    const crossed = estimateLiquidations(past).filter(p => p.side > 0 ? p.price <= r.h : p.price >= r.l)
+    // 复算旧版已公布的成交触价对照，不混入新版标记价。
+    const crossed = estimateLiquidations(past,past,past).filter(p => p.side > 0 ? p.price <= r.h : p.price >= r.l)
     records.push({ t:r.t, ratio:[sum(crossed.map(p => p.usd)), r.up+r.down] })
   }
   const ratio = pairs => sum(pairs.map(p => p[0])) / sum(pairs.map(p => p[1]))

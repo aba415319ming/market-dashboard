@@ -36,7 +36,7 @@ nav button[aria-pressed=true]{background:var(--paper);box-shadow:0 1px 4px #1424
 .pile b{font-size:16px}
 .pile span,.alert span,.value,small{color:var(--soft)}
 .pile strong{font-size:14px;font-weight:550}
-.pile small{font-size:12px;background:var(--tray);border-radius:6px;padding:4px 6px}
+.pile small{max-width:9em;white-space:normal;line-height:1.2;font-size:12px;background:var(--tray);border-radius:6px;padding:4px 6px}
 .alert{gap:14px}
 .alert b{font-weight:550;margin-right:auto;font-size:13.5px}
 .chevron{width:8px;height:8px;border:solid var(--soft);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 4px 0;flex:none}

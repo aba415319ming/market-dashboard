@@ -75,3 +75,10 @@ test('原文只作文字。外部数据中含 HTML 或在未来的条目不显�
   assert.match(riskHeadline(data,end),/05:53/)
   assert.match(riskHeadline(data,end+2*H),/已停/)
 })
+
+test('盘口到期后不继续在首屏提示赔率异动',()=>{
+  const odds=[{kind:'war',label:'战争',change:.06,time:end,ttl:M}]
+  const risk={at:end,alerts:rules.riskJumps(null,odds,end),odds}
+  assert.match(riskHeadline(risk,end),/战争赔率/)
+  assert.doesNotMatch(riskHeadline(risk,end+M),/战争赔率/)
+})

@@ -29,11 +29,11 @@ export function binance(symbol) {
       const path=mark?'markPriceKlines':'fundingRate'
       return host+'/fapi/v1/'+path+param+'&startTime='+start+'&endTime='+(end-1)+'&limit=1000'+(mark?'&interval=8h':'')
     },
-    klines(interval,start,end) {
+    klines(interval,start,end,mark=false) {
       permitted(start,end)
       const limit=Math.ceil((end-start)/span[interval])
       if (!Number.isSafeInteger(limit)||limit>1000) throw RangeError('K 线分页范围不正确')
-      return host+'/fapi/v1/klines'+param+'&interval='+interval+'&limit='+limit+'&startTime='+start+'&endTime='+(end-1)
+      return host+'/fapi/v1/'+(mark?'markPriceKlines':'klines')+param+'&interval='+interval+'&limit='+limit+'&startTime='+start+'&endTime='+(end-1)
     },
     // https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market
     trade:socket+'ws/'+pair.toLowerCase()+'@aggTrade',
@@ -57,7 +57,8 @@ export function okx(symbol) {
   return {
     id,
     ticker:base+'market/ticker?instId='+id,
-    candles:(bar,n,after)=>base+'market/history-candles?instId='+id+'&bar='+bar+'&limit='+n+'&after='+after,
+    depth:base+'market/books?instId='+id+'&sz=400',
+    candles:(bar,n,after,mark=false)=>base+'market/history-'+(mark?'mark-price-':'')+'candles?instId='+id+'&bar='+bar+'&limit='+n+'&after='+after,
     // https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-contract-open-interest-history
     interest(end,limit=100) {
       permitted(end-limit*H,end)
@@ -81,6 +82,7 @@ export function gate(symbol) {
     contract:base+'contracts/'+contract,
     depth:tick=>base+'order_book?contract='+contract+'&interval='+tick+'&limit=300',
     candles:base+'candlesticks?contract='+contract+'&interval=1h',
+    marks:interval=>base+'candlesticks?contract=mark_'+contract+'&interval='+interval,
     // https://www.gate.com/docs/developers/apiv4/en/futures/#futures-statistics
     stats(start,end) {
       permitted(start,end)
@@ -216,4 +218,13 @@ export async function usdt() {
   const price=+Object.values(j.result)[0]?.c?.[0]
   if (price>0)return {price,time:Date.now(),source:'Kraken'}
   throw Error('USDT 没取到')
+}
+
+export function articleURL(value,source){
+  try{
+    const u=new URL(value)
+    const site=source==='BBC'?/(^|\.)bbc\.(?:co\.uk|com)$/:source==='CNBC'?/(^|\.)cnbc\.com$/:null
+    if(u.protocol==='https:'&&site?.test(u.hostname)&&!u.username&&!u.password)return u.href
+  }catch{}
+  return null
 }
