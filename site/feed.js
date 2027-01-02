@@ -1,33 +1,10 @@
-import {M,span,coins} from './config.js'
-import {binance,binanceBars,binancePrice,comparePrice,firstLive,json,bar} from './venues.js'
-export {usdt} from './venues.js'
-
-export async function candles(symbol,interval,now,prior=[]) {
-  const count=interval==='1d'?365:interval==='1h'?721:190
-  const end=Math.floor(now/span[interval])*span[interval]
-  const start=Math.max(end-count*span[interval],firstLive)
-  const closed=prior.filter(b=>b.t>=start&&b.t<end)
-  const tail=closed.at(-1)
-  const from=closed.length&&closed.every((b,i)=>b.t===start+i*span[interval])?tail.t+span[interval]:start
-  const rows=from<end?await binanceBars(symbol,interval,from,end,4500):[]
-  return from>start?closed.concat(rows):rows
-}
-
+import {M,coins} from './config.js'
+import {binance,binanceBars,binancePrice,comparePrice,firstLive,bar} from './venues.js'
 // 以开盘时刻取 [from,to)，最后一根可以尚未收盘。调用者能直接发现中间的空缺。
 export async function minuteHistory(symbol,from,to) {
   if (from<firstLive)throw new RangeError('只读取允许的实时分钟')
   const start=Math.ceil(from/M)*M
   return start<to?binanceBars(symbol,'1m',start,to,5000):[]
-}
-
-export async function leverage(symbol) {
-  const api=binance(symbol)
-  const [oi,ratio,fee]=await Promise.allSettled([api.oi,api.accounts,api.funding]
-    .map(url=>json(url,{signal:AbortSignal.timeout(4500)})))
-  const optional=x=>x==null||String(x).trim()===''?NaN:Number(x)
-  return {oi:optional(oi.value?.openInterest),oiAt:oi.value?.time,
-    ratio:optional(ratio.value?.[0]?.longShortRatio),ratioAt:ratio.value?.[0]?.timestamp,
-    fee:optional(fee.value?.[0]?.fundingRate),feeAt:fee.value?.[0]?.fundingTime}
 }
 
 export function stream(onPrice,onComparison,onMinute,onStatus=()=>{}) {

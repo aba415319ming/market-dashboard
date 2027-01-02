@@ -65,7 +65,7 @@ export async function drawChart(container,market,decision) {
     localization:{locale:'zh-CN',timeFormatter:fmt,priceFormatter:p=>priceText(p,market.symbol),tickmarksPriceFormatter:list=>list.map(()=>'')},
     handleScroll:{vertTouchDrag:false},handleScale:{axisPressedMouseMove:{time:true,price:false}}
   })
-  const levels=[...decision.rows.map(r=>r.price),decision.invalid].filter(Number.isFinite)
+  const rows=decision.rows.filter(r=>r.step<4),levels=rows.map(r=>r.price)
   const candleStyle=()=>({upColor:colors.up,downColor:colors.down,wickUpColor:colors.up,wickDownColor:colors.down})
   const series=chart.addSeries(CandlestickSeries,{
     ...candleStyle(),borderVisible:false,priceLineVisible:false,lastValueVisible:false,
@@ -78,11 +78,11 @@ export async function drawChart(container,market,decision) {
   })
   series.setData(candles.map(b=>({time:b.t/1000,open:b.o,high:b.h,low:b.l,close:b.c})))
   const lines=levels.map((price,i)=>{
-    const invalid=i===9, side=decision.rows[i]?.side
-    const color=()=>invalid?colors.warn:!side?colors.accent:side>0?colors.up:colors.down
+    const side=rows[i]?.side
+    const color=()=>!side?colors.accent:side>0?colors.up:colors.down
     const theme=()=>({color:color()+(!side?'':'73'),axisLabelColor:color(),axisLabelTextColor:colors.paper})
-    const line=series.createPriceLine({price,...theme(),lineWidth:1,lineStyle:invalid?LineStyle.Dashed:LineStyle.Solid,
-      title:invalid?'作废':'',axisLabelVisible:true})
+    const line=series.createPriceLine({price,...theme(),lineWidth:1,lineStyle:LineStyle.Solid,
+      axisLabelVisible:true})
     return ()=>line.applyOptions({price:levels[i],...theme()})
   })
   series.attachPrimitive(liquidationBars(series,market,colors))
@@ -94,14 +94,7 @@ export async function drawChart(container,market,decision) {
     lines.forEach(update=>update())
   }
   scheme.addEventListener('change',refresh)
-  const timer=setInterval(()=>{
-    if (market.price>0 && market.price!==levels[4]) {
-      levels[4]=market.price
-      lines[4]()
-    }
-  },250)
   return ()=>{
-    clearInterval(timer)
     scheme.removeEventListener('change',refresh)
     chart.remove()
   }

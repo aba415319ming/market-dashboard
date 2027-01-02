@@ -1,4 +1,4 @@
-import { loadInterest, loadDepth } from '../site/interest.js'
+import { loadInterest, loadDepth, pairedInterest, venueEstimate } from './interest.mjs'
 import { coins, H, M as MIN, D as DAY, span as duration } from '../site/config.js'
 import { percentile as ratioRank } from '../site/rules.js'
 import {
@@ -159,7 +159,7 @@ function percentile(rows, now, source) {
     ratioTime:points[719].t, ratioSource:source}
 }
 
-export async function ratioAt(symbol, now = Date.now()) {
+export async function ratioAt(symbol, now = Date.now(), sharedStats) {
   permitted(limitHour(now)-820*H, now+1)
   try {
     const points = []
@@ -176,7 +176,7 @@ export async function ratioAt(symbol, now = Date.now()) {
     return percentile(points,now,'OKX')
   } catch {
     try {
-      return percentile((await json(gate(symbol).accounts)).map(row=>({t:row.time*1000,value:+row.lsr_account})),now,'Gate')
+      return percentile((await (sharedStats??json(gate(symbol).accounts))).map(row=>({t:row.time*1000,value:+row.lsr_account})),now,'Gate')
     } catch {
       return {r:null, ratioTime:null, ratioSource:null}
     }
@@ -266,8 +266,56 @@ async function fillRest(symbol, bars, interval, start, end) {
   return unique([...extra.flat(),...bars])
 }
 
+// https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-contract-open-interest-history
+async function okInterest(symbol,start,end){
+  const rows=[]
+  for(let cursor=end;cursor>start;){
+    if(rows.length)await pause(420)
+    const url=okx(symbol).interest(cursor,Math.min(100,(cursor-start)/H))
+    const data=(await ok(url).catch(()=>[])).filter(row=>Array.isArray(row)&&Number.isSafeInteger(+row[0])&&+row[0]%H===0)
+    if(!data.length)break
+    const earlier=Math.min(...data.map(row=>+row[0]))
+    if(!(earlier<cursor))break
+    for(const [t,,amount] of data)if(+t>=start&&+t<cursor)rows.push({t:+t,oi:+amount})
+    cursor=earlier
+  }
+  return rows
+}
+
+// https://www.gate.com/docs/developers/apiv4/en/futures/
+function externalHours(symbol,start,end) {
+  permitted(start,end)
+  if(start<firstLive||end-start>1000*H)throw Error('只读允许的最近持仓窗口')
+  const g=gate(symbol)
+  const safe=p=>p.catch(()=>[])
+  const stats=safe(json(g.stats(start,end))).then(v=>Array.isArray(v)?v.filter(Boolean):[])
+  const spec=safe(json(g.contract))
+  const gateBars=safe(json(g.candles+'&from='+start/1000+'&to='+(end/1000-1)))
+  const okHours=safe(okxBars(symbol,'1h',start,end))
+  const at=Promise.all([okHours,okInterest(symbol,start,end),stats,spec,gateBars]).then(([oh,oi,gs,gc,gb])=>{
+    const candles=Array.isArray(gb)?gb.filter(Boolean).map(r=>({t:r.t*1000,h:+r.h,l:+r.l,c:+r.c})):[]
+    const unit=gc?.name===symbol+'_USDT'?+gc.quanto_multiplier:null
+    const samples=unit>0?gs.map(r=>({t:r.time*1000,oi:+r.open_interest*unit})):[]
+    return now=>({
+      okx:pairedInterest('okx','OKX 永续',oh,oi,now),
+      gate:pairedInterest('gate','Gate 永续',candles,samples,now)
+    })
+  })
+  return {stats,okHours,at}
+}
+
+export async function historicalInterest(symbol,from,through){
+  const start=limitHour(from)-722*H, end=limitHour(through)
+  if(through<from)throw Error('回放区间错误')
+  const estimate=await externalHours(symbol,start,end).at
+  return now=>{
+    if(now<from||now>=end+H)throw Error('超出回放时段')
+    return estimate(now)
+  }
+}
+
 const factors=new WeakMap()
-async function history(symbol, now, from, prior) {
+async function history(symbol, now, from, prior, external=externalHours(symbol,limitHour(now)-722*H,limitHour(now))) {
   const end = Math.floor(now/MIN)*MIN, hourEnd=limitHour(now), today=startDay(now)
   const start=Math.max(firstLive, Math.floor(from/MIN)*MIN)
   // 缺跑多日时，最早待回放的时刻也必须有足够的收盘和持仓预热。
@@ -293,7 +341,9 @@ async function history(symbol, now, from, prior) {
       const have = new Set(hours.map(b=>b.t))
       const firstGap=sequence(hourStart,hourEnd,H).find(t=>!have.has(t))??hourEnd
       const overlap=Math.max(firstLive,Math.min(firstGap,hours.at(-1)?.t??hourEnd)-168*H)
-      const okHours = await okxBars(symbol,'1h',overlap,hourEnd)
+      let okHours=(await external.okHours).filter(r=>r.t>=overlap)
+      if(!okHours.length||okHours[0].t>overlap)
+        okHours=[...await okxBars(symbol,'1h',overlap,okHours[0]?.t??hourEnd),...okHours]
       factor=conversion(hours,okHours)
       if (!factor) throw Error('缺共同小时')
       anchor=factor.anchor
@@ -313,8 +363,9 @@ async function history(symbol, now, from, prior) {
   const oi=await loadInterest(symbol,hours,now,prior?.oiSamples,metrics)
   if (minutes.length<(end-start)/MIN) warnings.push('分钟线有缺口')
   if (anchor) warnings.push('缺少的币安 K 线按 OKX 换算')
-  if (!oi.oiReady) warnings.push(oi.oiTime?'持仓未补到整点，暂停合约估算':'持仓没取到')
-  return {bars,warnings,anchor,...oi}
+  const interests={binance:venueEstimate('estimate',oi.oiSource,oi,now),...(await external.at)(now)}
+  for(const x of Object.values(interests))if(!x.ready)warnings.push(x.source+(x.time?'持仓旧了或有缺口，停算':'持仓没取到，停算'))
+  return {bars,warnings,anchor,...oi,interests}
 }
 
 // https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals
@@ -446,10 +497,19 @@ async function fear() {
 }
 
 const months='jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
-function eastern(y,m,d,h,min) {
-  const utc=Date.UTC(y,m,d,h,min)
-  const local=Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',hourCycle:'h23'}).format(utc))
-  return utc+(h-local)*H
+const nyClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',
+  year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',hourCycle:'h23'})
+export function eastern(y,m,d,h,min=0) {
+  // 先按纽约标准时估计，再比对当地完整年月日和时分，不能只减小时。
+  const local=Date.UTC(y,m,d,h,min)
+  let candidate=local+5*H
+  for(let i=0;i<2;i++){
+    const p=Object.fromEntries(nyClock.formatToParts(candidate).map(x=>[x.type,+x.value]))
+    const delta=local-Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute)
+    if(!delta)break
+    candidate+=delta
+  }
+  return candidate
 }
 
 async function fedDates(now) {
@@ -566,8 +626,9 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
   const weekly=safe(json(report.url)), multiples=safe(json(coinMetrics(now)))
   const results=await Promise.all(symbols.map(async symbol=>{
     const prior=previous?.[symbol]
+    const external=externalHours(symbol,limitHour(now)-722*H,limitHour(now))
     const [data,rank,funding,forced,options,depth]=await Promise.all([
-      history(symbol, now, from, prior),ratioAt(symbol,now),hl.then(x=>safe(fundingFor(symbol,x))),
+      history(symbol, now, from, prior,external),ratioAt(symbol,now,external.stats),hl.then(x=>safe(fundingFor(symbol,x))),
       safe(liquidations(symbol,now)),safe(expiries(symbol)),safe(loadDepth(symbol))
     ])
     if (rank.r===null && prior?.ratioTime>now-8*H && Number.isFinite(prior.r)) {

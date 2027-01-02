@@ -3,13 +3,15 @@ import {resolve} from 'node:path'
 import {ruleFingerprint} from './fingerprint.mjs'
 import {collectMarkets,refreshMarkets} from './markets.mjs'
 import {collectBackground} from './background.mjs'
-import {loadDepth} from '../site/interest.js'
+import {loadDepth} from './interest.mjs'
+import {collectRisk} from './risk.mjs'
+import {questionFrom,trackQuestions} from './questions.mjs'
 import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
 import {markdown} from './report.mjs'
 import {coins,H,M} from '../site/config.js'
 import {selected,batchTime} from '../site/engine.js'
-import {table} from '../site/rules.js'
+import {table,kinds} from '../site/rules.js'
 import assert from 'node:assert/strict'
 
 const output=resolve(process.env.OUTPUT||'../market-out')
@@ -41,8 +43,8 @@ function getChain(input){
   return collectChain({now,prices,previous:state.chain})
 }
 const cursors=Object.values(state.checkpoints??{}).map(x=>x?.cursor).filter(Number.isFinite)
-const from=Math.min(...cursors,now-2*H)
-const [markets,background]=await Promise.all([collectMarkets({now,previous:previous.coins,from}),collectBackground(now)])
+const from=Math.min(...cursors,now-2*H,questionFrom(state,now))
+const [markets,background,risk]=await Promise.all([collectMarkets({now,previous:previous.coins,from}),collectBackground(now),collectRisk(now,previous.risk)])
 for(const [s,m] of Object.entries(markets))m.extras.background=background[s]
 const chain=await getChain(markets)
 const needRefresh=Object.entries(markets).some(([s,m])=>!m.time||Date.now()-m.time>=M||
@@ -53,10 +55,12 @@ if(needRefresh)await Promise.all([refreshMarkets(markets),...Object.values(marke
 const generated=Date.now()
 const size=Number(process.env.SIZE_KIB)||null
 const {snapshot,ledger,next}=compute({markets,chain,previous,state,generated,fingerprint,size,revision:process.env.GITHUB_SHA})
+snapshot.risk=risk
+trackQuestions({snapshot,previous,state,markets,next,ledger})
 next.generated=generated
 for(const [s,m] of Object.entries(snapshot.coins)){
   const report={source:m.source,priceAt:new Date(m.time),bars:Object.values(m.bars).map(x=>x.length),rank:m.ratioSource,
-    estimates:m.points.length,whales:m.whales?.checked,loans:m.loans?.checked,flows:m.flows?.count,warnings:m.warnings}
+    interests:m.interests,estimates:m.points.length,whales:m.whales?.checked,loans:m.loans?.checked,flows:m.flows?.count,warnings:m.warnings}
   console.log(s,report)
   for(const r of Object.values(m.book)){
     const d=selected(r)
@@ -68,7 +72,7 @@ for(const [s,m] of Object.entries(snapshot.coins)){
       assert.ok(row.pickedAt<=d.time)
       if(!level.kind)continue
       const cell=level.cells[level.chosen]
-      for(const kind of ['estimate','whale','loan']){
+      for(const kind of kinds){
         assert.equal(row.amounts[kind],level.sources[kind]?cell[kind]:null)
         if(level.sources[kind])assert.ok(level.sources[kind]<=row.pickedAt)
       }

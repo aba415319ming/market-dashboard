@@ -16,8 +16,8 @@ const inputs = { symbol: 'BTC', layer: '4h', time, price: 50000, bars: makeBars(
 const initial = calculate(inputs)
 const update = (previous, price, options = {}) => calculate({ ...inputs, previous, price, time: previous.time + M, ...options })
 
-test('版本四阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
-  assert.equal(ALGORITHM_VERSION, 4)
+test('阶段价脱离第三步，六步的概率、用时、四条路径和作废价不变', () => {
+  assert.equal(ALGORITHM_VERSION, 5)
   const model = table({ price: 50000, sigma: .03, s: .2, up: [51500, 53500, 55500], down: [48800, 47000, 45200] })
   const { rows, z, routes, invalid } = model
   const probabilities = [1, .222441851970702, .294651318393661, .473379004774777, 1,
@@ -130,7 +130,7 @@ test('三类各自选最厚格，各自过线后优先最近一格，弱格退�
   const level = d.up[0]
   assert.equal(level.price, Math.round(expected / 50) * 50)
   assert.equal(level.kind, 'estimate')
-  assert.deepEqual(level.amounts, { estimate: 100, whale: 200, loan: 300 })
+  assert.deepEqual(level.amounts, { estimate: 100, whale: 200, loan: 300, okx: 0, gate: 0 })
   assert.equal(level.chosen, 1)
   assert.equal(level.pickedAt,time)
   const daily = Array.from({ length: 3 }, () => ({ h: 50800, l: 49100, c: 50000 }))

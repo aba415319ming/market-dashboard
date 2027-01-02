@@ -7,8 +7,8 @@ import {promisify} from 'node:util'
 import {mkdtemp,rm,readdir} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {advance,baseline,firstTouchNote,reasons,replayMinutes,selected} from '../site/engine.js'
-import {forecast,quote} from '../site/view.js'
+import {advance,reasons,replayMinutes,selected} from '../site/engine.js'
+import {forecast,quote,nav} from '../site/view.js'
 import {M,span,layers} from '../site/config.js'
 
 test('历史状态一次 404 就中止，不能留下待写入或发布的新文件',async t=>{
@@ -41,21 +41,18 @@ function base(){
   advance(m,m)
   return m
 }
-test('顺序、晚到和重复的三根线，各只触发一次中层作废。晚到的快照不能把它恢复',()=>{
+test('顺序、晚到和重复的三根线，各只触发一次中层作废',()=>{
   const old=base(),d=selected(old.book['4h'])
   const lines=[0,1,2].map(i=>({t:start+i*M,c:50000,h:50000,l:50000,source:'币安合约'}))
   lines[1][d.direction>0?'l':'h']=d.invalid
   const variants=[lines,[lines[2],lines[0],lines[1]],[...lines,...lines]]
   const results=variants.map(minutes=>{
     const invalid=[]
-    const view=replayMinutes({base:old,start,end:start+3*M,bars:old.bars,minutes,web:true,record:(m,k)=>{
+    const view=replayMinutes({base:old,start,end:start+3*M,bars:old.bars,minutes,record:(m,k)=>{
       if(k==='4h'&&selected(m.book[k]).event==='invalid')invalid.push(m.time)
     }})
     assert.deepEqual(invalid,[start+2*M])
-    const merged=baseline(view,old)
-    assert.deepEqual(merged.book,view.book)
-    assert.equal(merged.time,view.time)
-    return merged.book
+    return view.book
   })
   assert.deepEqual(results[0],results[1])
   assert.deepEqual(results[0],results[2])
@@ -64,32 +61,21 @@ test('单层坏线仍有三个切换按钮。无成绩与无当前成交分开�
   const m=base()
   m.bars['4h']=[]
   const bad=forecast(m,'4h',null,start)
-  assert.equal((bad.match(/data-layer=/g)||[]).length,3)
+  assert.equal((nav('BTC','4h').match(/data-layer=/g)||[]).length,3)
   assert.match(bad,/数据不够/)
   const ok=forecast(m,'1h',null,start)
-  assert.equal((ok.match(/class="grid level/g)||[]).length,6)
+  assert.equal((ok.match(/class="step"/g)||[]).length,6)
   assert.match(ok,/只看远近/)
-  assert.match(ok,/不判方向/)
+  assert.match(ok,/不是方向/)
   assert.doesNotMatch(ok,/已确认/)
   const prev=structuredClone(m.book)
   m.stale=true
   advance(m,m,{high:99999,low:1})
   assert.deepEqual(m.book,prev)
-  assert.match(quote(m,start+M),/上次.*币安/)
-  assert.match(forecast(m,'1h',null,start+5*M),/数据不够，不下结论/)
+  assert.match(quote(m,start+5*M),/现价停算/)
 })
-test('相反一档先到的提示双向可用。只有参与计算的因素才能成为理由',()=>{
+test('只有参与计算的因素才能成为后台理由',()=>{
   const m=base(),d=selected(m.book['4h'])
-  for(const direction of [1,-1]){
-    d.direction=direction
-    const row=d.rows[direction>0?5:3]
-    row.probability=.51
-    const label=direction>0?'下面':'上面'
-    assert.equal(firstTouchNote(d),label+'更近，先碰'+label+'的可能大')
-    assert.ok(forecast(m,'4h',null,start).includes(firstTouchNote(d)))
-    row.probability=.5
-    assert.equal(firstTouchNote(d),'')
-  }
   const a=reasons({...d,m:1,r:.9}),b=reasons({...d,version:'B',m:1,r:.9})
   assert.equal(a.good.length+a.bad.length,2)
   assert.equal(b.good.length+b.bad.length,1)

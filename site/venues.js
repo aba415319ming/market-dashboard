@@ -58,6 +58,12 @@ export function okx(symbol) {
     id,
     ticker:base+'market/ticker?instId='+id,
     candles:(bar,n,after)=>base+'market/history-candles?instId='+id+'&bar='+bar+'&limit='+n+'&after='+after,
+    // https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-contract-open-interest-history
+    interest(end,limit=100) {
+      permitted(end-limit*H,end)
+      if(end%H||!Number.isSafeInteger(limit)||limit>100)throw RangeError('OKX 持仓分页错误')
+      return base+'rubik/stat/contracts/open-interest-history?instId='+id+'&period=1H&limit='+limit+'&end='+(end-1)
+    },
     accounts:end=>base+'rubik/stat/contracts/long-short-account-ratio-contract?instId='+id+'&period=1H&limit=100&end='+end,
     funding:base+'public/funding-rate?instId='+id,
     contract:base+'public/instruments?instType=SWAP&instId='+id,
@@ -75,6 +81,13 @@ export function gate(symbol) {
     contract:base+'contracts/'+contract,
     depth:tick=>base+'order_book?contract='+contract+'&interval='+tick+'&limit=300',
     candles:base+'candlesticks?contract='+contract+'&interval=1h',
+    // https://www.gate.com/docs/developers/apiv4/en/futures/#futures-statistics
+    stats(start,end) {
+      permitted(start,end)
+      const count=(end-start)/H
+      if(start%H||!Number.isSafeInteger(count)||count>1000) throw RangeError('Gate 持仓分页错误')
+      return base+'contract_stats?contract='+contract+'&interval=1h&from='+start/1000+'&limit='+count
+    },
     accounts:base+'contract_stats?contract='+contract+'&interval=1h&limit=720',
     liquidations:(start,offset)=>base+'liq_orders?contract='+contract+'&from='+start/1000+'&to='+((start+H)/1000-1)+'&limit=1000&offset='+offset
   }

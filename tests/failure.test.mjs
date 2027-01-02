@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { aggregate, archiveDay, collectMarkets, conversion, ratioAt } from '../jobs/markets.mjs'
 import { status, advance, selected, triggerBar } from '../site/engine.js'
-import { usdt, leverage, minuteHistory, stream } from '../site/feed.js'
+import {usdt} from '../site/venues.js'
+import { minuteHistory, stream } from '../site/feed.js'
 import { filterSpike } from '../site/rules.js'
 import { forecast, quote } from '../site/view.js'
 import { H, M, D, span } from '../site/config.js'
@@ -50,14 +51,9 @@ test('整点数据不足不混用，OKX 断则整段改用 Gate，两个都断�
   assert.equal((await ratioAt('BTC')).r,null)
 })
 
-test('USDT 主源断开切 Kraken，币安持仓、费率、人数独立失败',async t=>{
-  mockNetwork(t,url=>url.host==='api.kraken.com'?{result:{USDTUSD:{c:['1.001']}}}:
-    url.pathname.endsWith('fundingRate')?[{fundingRate:null,fundingTime:now}]:
-    url.pathname.endsWith('openInterest')?{openInterest:'3000',time:now}:null)
+test('USDT 主源断开切 Kraken',async t=>{
+  mockNetwork(t,url=>url.host==='api.kraken.com'?{result:{USDTUSD:{c:['1.001']}}}:null)
   assert.equal((await usdt()).source,'Kraken')
-  const x=await leverage('BTC')
-  assert.equal(x.oi,3000)
-  assert.ok(Number.isNaN(x.fee)&&Number.isNaN(x.ratio))
 })
 
 test('币安推送断、归档断，REST 返回真价和 K 线。其他源逐项缺失，不虚构快照',async t=>{
@@ -202,13 +198,12 @@ test('关键接口全断只留旧价原时间，过 5 分钟不再给方向',asy
   assert.doesNotMatch(forecast(m,'4h',null,now),/偏上|偏下/)
 })
 
-test('现价断 60 秒标时，断 5 分钟停止，断网保留上次时间',()=>{
+test('实时断 5 分钟首行停算，历史价位依然可查',()=>{
   const m=state()
   assert.equal(status(m,'4h',now+59_999).old,false)
-  assert.match(quote(m,now+M),/上次/)
-  assert.match(quote(m,now+M,true),/离线/)
+  assert.match(quote(m,now+M),/50,200/)
   assert.equal(status(m,'4h',now+M).reason,'')
-  assert.match(forecast(m,'4h',null,now+5*M),/数据不够，不下结论/)
+  assert.match(quote(m,now+5*M),/现价停算/)
 })
 
 test('断源即冻结，哪怕上次币安成交还不到 60 秒也不触发',()=>{
@@ -216,7 +211,7 @@ test('断源即冻结，哪怕上次币安成交还不到 60 秒也不触发',()
   m.stale=true
   advance(m,m,{high:m.price*2,low:m.price/2,minuteClose:m.price*2,minuteEnd:end})
   assert.equal(JSON.stringify(m.book),before)
-  assert.match(quote(m,now+1),/上次 币安永续/)
+  assert.match(quote(m,now+1),/50,200/)
 })
 
 test('正常日线没有误报，K 线晚 30 分钟提示，缺两根停止',()=>{

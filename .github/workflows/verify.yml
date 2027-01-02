@@ -17,6 +17,7 @@ jobs:
           node-version: 24
       - run: node tests/audit.mjs
       - run: node --test tests/*.test.mjs
+      - run: node tests/openings.mjs
       - run: ALLOW_OFFLINE=1 node tests/mobile.mjs
   merge:
     needs: verify

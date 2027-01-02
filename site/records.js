@@ -1,4 +1,4 @@
-import { ALGORITHM_VERSION, number, pct } from './config.js'
+import { ALGORITHM_VERSION, number, pct, priceText, shortDate } from './config.js'
 
 // Wilson 比例区间，避免样本全中或全错时给出零误差。
 function interval(hits, n) {
@@ -22,28 +22,46 @@ function results(score, hits) {
     ' 个百分点（' + points(lo - expected) + ' 至 ' + points(hi - expected) + '）'
 }
 
-const labels = ['阶段顶','向上第三步','向上第二步','向上第一步',null,'向下第一步','向下第二步','向下第三步','阶段底']
-export function historyText(record, m, layer) {
-  const sections = []
-  for (let v = ALGORITHM_VERSION; v >= 1; v--) {
-    const current = v === ALGORITHM_VERSION
-    const score = current ? record?.score?.selected : m?.versions?.[v]?.[layer]
-    const name = '<b>第 ' + v + ' 版' + (current ? '（当前）' : '') + '</b>　'
-    if (!current && !score) {
-      // 第 1、2 版未留快照汇总，日志中均无归档确认的有效结果。
-      sections.push('<p>' + name + (v <= 2 ? '日志里没有判完的' : '未取到该版战绩') + '。</p>')
-      continue
+function counts(row) {
+  return '对 '+number(row.right)+' · 错 '+number(row.wrong)+' · 未到 '+number(row.miss)+' · 待判 '+number(row.pending)+
+    (row.ambiguous?' · 顺序不明 '+number(row.ambiguous):'')+
+    (row.provisional?'（含暂记 '+number(row.provisional)+'）':'')
+}
+
+export function recordSummary(m) {
+  const row=m?.questions?.versions?.[ALGORITHM_VERSION]?.[24]
+  return row?'24 小时　'+counts(row):'还没有发题'
+}
+
+export function recordLines(m) {
+  const {current=[],versions={},reactions=[]}=m?.questions??{}
+  const lines=[]
+  for(const v of Object.keys(versions).sort((a,b)=>b-a)){
+    for(const [hours,row] of Object.entries(versions[v])){
+      const label=+hours?hours+' 小时':'旧题续判'
+      lines.push('第 '+v+' 版 · '+label+'　'+counts(row))
+      if(row.neutral)lines.push('其中无信号 '+number(row.neutral)+' 题，按小时轮流选边，记五成。')
+      const count=row.right+row.wrong
+      if(count)lines.push(results({count,probabilitySum:row.probabilitySum},row.right)+'。')
     }
-    const disabled = v >= 4 && layer !== '4h'
-    const heading = disabled ? '只看远近，不判方向' + (score?.count ? '。停判前' + results(score, score.wins) : '')
-      : '方向　' + results(score, score?.wins)
-    const excluded = score?.unresolved ? '同一分钟两边都到 ' + number(score.unresolved) + ' 次，已排除。' : ''
-    sections.push('<p>' + name + heading + '。' + excluded + '</p>')
-    score?.rows?.forEach((row, i) => {
-      if (labels[i] && row?.count) sections.push('<p>' + labels[i] + '　' + results(row, row.hits) + '。</p>')
-    })
   }
-  sections.push('<p>只算归档确认的结果。方向按先走完两倍波动判。六步按先到哪边判，30 个单位内两边都没到的跳过。顶底判先创新高或新低，还是先掉头。各行分开算。</p>',
-    '<p>偏差是命中率减去当时报的平均概率。括号内是按每次独立估算的 95% 区间，行情相关时可能偏窄。每版每项未满 1,000 次，通常难以分清 3 个百分点的差别。</p>')
-  return sections.join('')
+  for(const [v,layers] of Object.entries(m?.versions??{})){
+    const old=layers['4h']
+    if(+v<5&&old?.count)lines.push('第 '+v+' 版 · 旧中层两倍波动　'+results(old,old.wins)+'。')
+  }
+  if(!current.length)lines.push('本小时还没有发题。')
+  for(const q of current){
+    const price=p=>priceText(p,m.symbol)
+    lines.push(q.id+' · '+shortDate(q.start)+' 从 '+price(q.price)+' 出发，'+q.hours+' 小时内先到 '+price(q.up)+' 还是 '+price(q.down)+'。')
+  }
+  lines.push('中层每小时锁定两道等距题，方向和概率只在后台记录。实时暂记，币安归档复核后替换，不重复计数。未到、顺序不明、待判不计入命中率。')
+  lines.push('偏差为命中率减去平均报出的概率。括号为按独立样本估算的 95% 区间，时段重叠时可能偏窄。')
+  if(reactions.length){
+    lines.push('最近的提醒后涨跌，按发出时的价格算，不参与方向。')
+    for(const r of reactions){
+      const kind=({break:r.side===1?'上破':'下破',oil:'油价',news:'新闻',war:'战争赔率',peace:'停火赔率',rate:'利率赔率'})[r.kind]??'赔率'
+      lines.push(shortDate(r.start)+' '+kind+' · '+r.hours+' 小时后 '+pct(r.change,2,true)+(r.archived?'':'（暂）'))
+    }
+  }
+  return lines
 }

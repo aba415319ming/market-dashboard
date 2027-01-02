@@ -1,5 +1,6 @@
-import { H, D, M } from './config.js'
-import { binance, gate, firstLive, json, permitted } from './venues.js'
+import { H, D, M } from '../site/config.js'
+import { estimateLiquidations } from '../site/rules.js'
+import { binance, gate, firstLive, json, permitted } from '../site/venues.js'
 
 const positive=x=>Number.isFinite(x)&&x>0
 const read=url=>json(url,{signal:AbortSignal.timeout(5000)}).catch(()=>null)
@@ -39,20 +40,43 @@ export async function loadInterest(symbol,hours,now,seed=[],metrics=[]) {
     }
   }
   const oiSamples=[...samples].sort((a,b)=>a[0]-b[0])
-  const oiTime=oiSamples.at(-1)?.[0]??null
-  const before=samples.get(end-D)
-  const oiChange=before&&samples.has(end)?samples.get(end)/before-1:null
-  const oiReady=bars.size>0&&bars.size===(end-from)/H&&samples.size===bars.size+1&&oiTime===end
+  const byHour=new Map(oiSamples.map(([t,v])=>[t-H,v]))
+  return {...pairHours(bars,byHour,now),oiSamples,oiSource:'币安永续'}
+}
+
+// 每家以自己的价格、基础币持仓增减估算。只有过期时间、相对变化和聚合价带离开采集过程。
+export function venueEstimate(kind,source,data,now){
+  const {oi,oiTime:time,oiReady,oiChange}=data
+  const ready=!!oiReady&&Number.isSafeInteger(time)&&time<=now&&now-time<=2*H
+  const points=ready?estimateLiquidations(oi).map(p=>({...p,kind})):[]
+  return {source,time,ready,change:ready?oiChange:null,points}
+}
+
+// K 线中断后只用连续的最近一段。缺持仓的一小时照扫已触发的价位，不跨缺口补差。
+function pairHours(closes,open,now){
+  const last=Math.max(...[...open.keys()].filter(t=>closes.has(t)))
+  const time=Number.isFinite(last)?last+H:null
   const oi=[]
-  // 保留计算首个小时净增所需的前一笔。任一采样或时线缺失都不拿旧数推算。
-  if(oiReady){
-    if(from>firstLive)oi.push({t:from-H,oi:samples.get(from)})
-    for(let t=from;t<end;t+=H){
-      const {h,l,c}=bars.get(t)
-      oi.push({t,h,l,c,oi:samples.get(t+H)})
+  let complete=0
+  if(time&&now-time<=2*H) {
+    let t=last
+    for(;t>last-720*H&&closes.has(t);t-=H){
+      const {h,l,c}=closes.get(t)
+      oi.push({t,h,l,c,oi:open.get(t)})
+      if(open.has(t)&&open.has(t-H))complete++
     }
+    if(t>=firstLive&&open.has(t))oi.push({t,oi:open.get(t)})
   }
-  return {oi,oiTime,oiChange,oiReady,oiSamples,oiSource:'币安永续'}
+  return {oi:complete?oi.reverse():[],oiTime:time,oiReady:complete>0,
+    oiChange:complete&&open.has(last-D)?open.get(last)/open.get(last-D)-1:null}
+}
+
+// OKX 和 Gate 的 1h 时间都指区间起点，值与同一小时最后一根 5m 的持仓对齐。
+export function pairedInterest(kind,source,bars,samples,now){
+  const end=Math.floor(now/H)*H
+  const closes=new Map(bars.filter(b=>b.t+H<=end&&b.t%H===0&&[b.l,b.h,b.c].every(positive)&&b.l<=b.c&&b.c<=b.h).map(b=>[b.t,b]))
+  const open=new Map(samples.filter(x=>x.t+H<=end&&x.t%H===0&&positive(x.oi)).map(x=>[x.t,x.oi]))
+  return venueEstimate(kind,source,pairHours(closes,open,now),now)
 }
 
 // 近到远存 [该格最外价, 从最佳价开始的累计名义美元]，不保留订单或合约数量。
