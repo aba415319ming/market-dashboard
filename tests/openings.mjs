@@ -30,10 +30,10 @@ try{
   await browser(async({call,evaluate,until,errors})=>{
     await call('Page.addScriptToEvaluateOnNewDocument',{source:'Date.now=()=>'+(now+2*M+1000)+';window.fetchBase=window.fetch;window.fetch=(a,b)=>String(a).startsWith("http")?Promise.reject(Error("offline")):fetchBase(a,b)'})
     await call('Page.navigate',{url:server.url})
-    await until('document.querySelector("#more").market?.book && typeof window.tick==="function"')
+    await until('document.querySelector("#more")?.market?.book && typeof window.tick==="function"')
     for(const [s,m] of Object.entries(snapshot.coins)){
       await evaluate('document.querySelector("[data-coin='+s+']").click()')
-      await until('document.querySelector("#more").market?.symbol==="'+s+'"')
+      await until('document.querySelector("#more")?.market?.symbol==="'+s+'"')
       const expected=JSON.stringify(m.book)
       const check=async()=>{
         const same=await evaluate('JSON.stringify(document.querySelector("#more").market.book)==='+JSON.stringify(expected))

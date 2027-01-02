@@ -22,7 +22,7 @@ export async function mobile(live,snapshot,md,frozen=false){
         assert.deepEqual(errors,[])
         return
       }
-      await until('!!document.querySelector("#more").market?.issue',25000)
+      await until('!!document.querySelector("#more")?.market?.issue',25000)
       if(!frozen)await wait(1500)
       const info=await evaluate('({...document.documentElement.dataset})')
       assert.equal(info.generated,String(snapshot.generated))
