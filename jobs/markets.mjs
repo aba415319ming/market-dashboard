@@ -214,26 +214,51 @@ async function checkedPrice(symbol) {
   return {tick,spread}
 }
 
-async function okxBars(symbol, interval, start, end) {
+async function okxBars(symbol, interval, start, end, mark=false) {
   permitted(start,end)
   const size = duration[interval], out = []
   let after = end
   const name = {'1h':'1H','1m':'1m'}[interval]
   while (after > start) {
-    const n = Math.min(300,Math.ceil((after-start)/size))
-    const rows=await ok(okx(symbol).candles(name,n,after))
+    const n = Math.min(mark?100:300,Math.ceil((after-start)/size))
+    const rows=await ok(okx(symbol).candles(name,n,after,mark))
     if (!rows.length) break
     for (const row of rows) {
-      if (+row[8] !== 1) continue
-      const b=bar(row,OKX)
+      if (+row[mark?5:8] !== 1) continue
+      const b=mark?{t:+row[0],h:+row[2],l:+row[3]}:bar(row,OKX)
       if (b && b.t>=start && b.t+size<=end) out.push(b)
     }
     const cursor = Math.min(...rows.map(r=>+r[0]))
     if (!(cursor<after)) break
     after=cursor
-    if (after>start) await pause(220)
+    if (after>start) await pause(mark?430:220)
   }
   return unique(out)
+}
+
+// 触及清算线看同所标记价。只保留本轮内存中的已收盘极值，不用成交价填缺口。
+async function markRanges(kind,symbol,interval,start,end){
+  permitted(start,end)
+  const step=duration[interval]
+  let rows
+  if(kind==='okx')rows=await okxBars(symbol,interval,start,end,true)
+  if(kind==='gate'){
+    const url=gate(symbol).marks(interval)+'&from='+start/1000+'&to='+(end/1000-1)
+    rows=(await json(url)).map(r=>({t:r.t*1000,h:+r.h,l:+r.l}))
+  }
+  if(kind==='estimate'){
+    const url=binance(symbol).klines(interval,start,end,true)
+    rows=(await json(url)).map(r=>({t:+r[0],h:+r[2],l:+r[3]}))
+  }
+  return unique(rows.filter(b=>b.t>=start&&b.t+step<=end&&b.t%step===0&&b.l>0&&Number.isFinite(b.h)&&b.h>=b.l))
+}
+
+export async function venueRanges(symbol,end){
+  const start=Math.max(firstLive,end-4*H)
+  permitted(start,end)
+  // Hyperliquid 的 candleSnapshot 是成交线。大户仓位等下一份清算价快照核对。
+  return Object.fromEntries(await Promise.all(['estimate','gate','okx'].map(async kind=>
+    [kind,await markRanges(kind,symbol,'1m',start,end).catch(()=>[])])))
 }
 
 // 最近共同小时的收盘价确定汇率，之前 7 天完整共同小时的成交额确定成交量换算。
@@ -292,13 +317,15 @@ function externalHours(symbol,start,end) {
   const spec=safe(json(g.contract))
   const gateBars=safe(json(g.candles+'&from='+start/1000+'&to='+(end/1000-1)))
   const okHours=safe(okxBars(symbol,'1h',start,end))
-  const at=Promise.all([okHours,okInterest(symbol,start,end),stats,spec,gateBars]).then(([oh,oi,gs,gc,gb])=>{
+  const at=Promise.all([okHours,okInterest(symbol,start,end),stats,spec,gateBars,
+    safe(markRanges('okx',symbol,'1h',start,end)),safe(markRanges('gate',symbol,'1h',start,end))]
+  ).then(([oh,oi,gs,gc,gb,om,gm])=>{
     const candles=Array.isArray(gb)?gb.filter(Boolean).map(r=>({t:r.t*1000,h:+r.h,l:+r.l,c:+r.c})):[]
     const unit=gc?.name===symbol+'_USDT'?+gc.quanto_multiplier:null
     const samples=unit>0?gs.map(r=>({t:r.time*1000,oi:+r.open_interest*unit})):[]
     return now=>({
-      okx:pairedInterest('okx','OKX 永续',oh,oi,now),
-      gate:pairedInterest('gate','Gate 永续',candles,samples,now)
+      okx:pairedInterest('okx','OKX 永续',oh,oi,now,om),
+      gate:pairedInterest('gate','Gate 永续',candles,samples,now,gm)
     })
   })
   return {stats,okHours,at}
@@ -360,11 +387,12 @@ async function history(symbol, now, from, prior, external=externalHours(symbol,l
   days=unique([...aggregate(hours,DAY),...days]).filter(b=>b.t>=dayStart)
   const bars={'1m':minutes,'15m':aggregate(minutes,15*MIN,MIN),'1h':hours,'4h':aggregate(hours,4*H),'1d':days}
   if (factor) factors.set(bars,factor)
-  const oi=await loadInterest(symbol,hours,now,prior?.oiSamples,metrics)
+  const [oi,marks]=await Promise.all([loadInterest(symbol,hours.filter(b=>b.source!==OKX),now,prior?.oiSamples,metrics),
+    markRanges('estimate',symbol,'1h',Math.max(firstLive,hourEnd-720*H),hourEnd).catch(()=>[])])
   if (minutes.length<(end-start)/MIN) warnings.push('分钟线有缺口')
   if (anchor) warnings.push('缺少的币安 K 线按 OKX 换算')
-  const interests={binance:venueEstimate('estimate',oi.oiSource,oi,now),...(await external.at)(now)}
-  for(const x of Object.values(interests))if(!x.ready)warnings.push(x.source+(x.time?'持仓旧了或有缺口，停算':'持仓没取到，停算'))
+  const interests={binance:venueEstimate('estimate',oi.oiSource,oi,now,marks),...(await external.at)(now)}
+  for(const x of Object.values(interests))if(!x.ready)warnings.push(x.source+(x.markGap?'小时标记价有缺口，停算':x.time?'持仓旧了或有缺口，停算':'持仓没取到，停算'))
   return {bars,warnings,anchor,...oi,interests}
 }
 
@@ -379,17 +407,17 @@ async function hyperFunding() {
   return {time:Date.now(),rates:Object.fromEntries(meta.universe.map((p,i)=>[p.name,numeric(stats[i]?.funding)]))}
 }
 
-async function fundingFor(symbol, hl) {
+export async function fundingFor(symbol, hl) {
   const [r]=await ok(okx(symbol).funding).catch(()=>[])
   const hourRate=hl?.rates?.[symbol]
   const hours=(+r?.nextFundingTime- +r?.fundingTime)/H
   const okRate=hours>0 ? numeric(r.fundingRate)*8/hours : null
-  if (!Number.isFinite(okRate) && !Number.isFinite(hourRate)) return null
-  const hlTime=Number.isFinite(hourRate)?hl.time:null
-  const okxTime=Number.isFinite(okRate)?+r.ts:null
+  const hlTime=Number.isFinite(hourRate)&&hl.time>0?hl.time:null
+  const okxTime=Number.isFinite(okRate)&&+r.ts>0?+r.ts:null
+  if(!hlTime&&!okxTime)return null
   // 只输出统一按八小时计的派生值和时间。OKX 单源可用时只给出方向。
   const rate=hlTime?(okxTime ? (okRate+8*hourRate)/2 : 8*hourRate):null
-  return {time:Math.max(hlTime,okxTime),okxTime,hlTime,rate,sign:Math.sign(rate??okRate),
+  return {time:Math.min(...[hlTime,okxTime].filter(Boolean)),okxTime,hlTime,rate,sign:Math.sign(rate??okRate),
     source:[okxTime?'OKX':'',hlTime?'Hyperliquid':''].filter(Boolean).join('、')}
 }
 
@@ -627,7 +655,7 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
   const results=await Promise.all(symbols.map(async symbol=>{
     const prior=previous?.[symbol]
     const external=externalHours(symbol,limitHour(now)-722*H,limitHour(now))
-    const [data,rank,funding,forced,options,depth]=await Promise.all([
+    const [data,rank,funding,forced,options,depths]=await Promise.all([
       history(symbol, now, from, prior,external),ratioAt(symbol,now,external.stats),hl.then(x=>safe(fundingFor(symbol,x))),
       safe(liquidations(symbol,now)),safe(expiries(symbol)),safe(loadDepth(symbol))
     ])
@@ -638,7 +666,7 @@ export async function collectMarkets({now=Date.now(), previous={}, from=now-2*DA
     if (rank.r===null) data.warnings.push('缺多空人数，中层用乙')
     const extras={mvrv:mvrv(symbol,await multiples),cme:cme(symbol,await weekly,report.codes),
       fear:await fearIndex,liquidations:forced,events:eventsFor(now,await fed,await bls,options)}
-    return {symbol,...data,...rank,funding,extras,depth}
+    return {symbol,...data,...rank,funding,extras,depths}
   }))
   const markets={}
   for (const m of results) {
@@ -689,7 +717,9 @@ export async function refreshMarkets(markets) {
   await Promise.all(Object.keys(coins).map(async symbol=>{
     const m=markets[symbol]
     const {tick,spread}=await checkedPrice(symbol)
-    await closeGap(m,Math.floor((tick?.time??live)/MIN)*MIN)
+    const end=Math.floor((tick?.time??live)/MIN)*MIN
+    const [,ranges]=await Promise.all([closeGap(m,end),venueRanges(symbol,end)])
+    m.venueRanges=ranges
     m.stale=!tick || tick.time<=(m.time??0)
     if (!m.stale)Object.assign(m,tick)
     m.spread=spread

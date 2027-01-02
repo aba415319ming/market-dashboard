@@ -52,7 +52,10 @@ export function advance(state,btc,opts={}) {
   const future={estimate:state.oiTime>state.time,whale:state.whales?.at>state.time,loan:batchTime(state.loans)>state.time}
   for(const [k,v] of Object.entries(contracts))if(state.interests?.[v])future[k]=state.interests[v].time>state.time
   const waiting=Object.values(future).some(Boolean)?state.points?.filter(p=>future[p.kind]):null
-  state.points=sweep((state.points??[]).filter(p=>times[p.kind]),high,low)
+  state.points=(state.points??[]).filter(p=>times[p.kind])
+  for(const [kind,b] of Object.entries(opts.ranges??{})){
+    if(b.t>=times[kind])state.points=sweep(state.points,b.h,b.l,kind)
+  }
   for(const layer of Object.keys(layers)) {
     if(status(state,layer,state.time).reason)continue
     const closed=opts.minuteEnd && opts.minuteEnd%(span[layer]/(layer==='1d'?6:4))===0
@@ -98,9 +101,14 @@ function restore(state,sample){
 }
 
 // 云端按分钟顺序回放。cursor 总是下一根尚未消费的分钟，遇到缺口就停。
-export function replayMinutes({base,start,end,bars,minutes,btcBars=bars,btcMinutes=minutes,saved=[],final=false,record=()=>{}}){
+export function replayMinutes({base,start,end,bars,minutes,btcBars=bars,btcMinutes=minutes,saved=[],venueRanges={},final=false,record=()=>{}}){
   const state={...base,gap:false,book:structuredClone(base.book),points:base.points.slice()}
   const input=new Map(minutes.map(b=>[b.t,b]))
+  const ranges=new Map()
+  for(const [kind,rows] of Object.entries(venueRanges))for(const b of rows){
+    if(!ranges.has(b.t))ranges.set(b.t,{})
+    ranges.get(b.t)[kind]=b
+  }
   const btc=state.symbol==='ETH'?new Map(btcMinutes.map(b=>[b.t,b])):null
   const samples=saved.filter(x=>x.t>start&&x.t<=end).sort((a,b)=>a.t-b.t)
   let i=0,t=start
@@ -123,7 +131,7 @@ export function replayMinutes({base,start,end,bars,minutes,btcBars=bars,btcMinut
     state.stale=false
     if(t===start||close%H===0)state.bars=history(bars,close)
     const benchmark=btc?{bars:history(btcBars,close),price:btc.get(t).c}:state
-    advance(state,benchmark,{high:bar.h,low:bar.l,minuteEnd:close})
+    advance(state,benchmark,{high:bar.h,low:bar.l,minuteEnd:close,ranges:ranges.get(t)})
     for(const key of keys){
       const r=state.book[key]
       if(!r?.b?.ok)continue

@@ -1,11 +1,12 @@
 import {coins,M,H,ALGORITHM_VERSION} from './config.js'
 import {nav,quote,forecast} from './view.js'
 import {more} from './details.js'
+import {pollSnapshot} from './refresh.js'
 import {stream,minuteHistory} from './feed.js'
 import {mobileBreakouts} from './risk.js'
 
 const get=id=>document.getElementById(id)
-let symbol='BTC',layer='4h',snapshot,risk,busy=false,scheduled=false
+let symbol='BTC',layer='4h',snapshot,risk,refresh,busy=false,scheduled=false
 const live={BTC:{},ETH:{}},references={}
 function render(){
   scheduled=false
@@ -24,7 +25,7 @@ function render(){
     view.innerHTML=html
     view.content=html
   }
-  more(get('more'),snapshot,m,layer,risk,now)
+  more(get('more'),snapshot,m,layer,risk,now,refresh)
 }
 function schedule(){
   if(!scheduled&&!document.hidden){scheduled=true;setTimeout(render,180)}
@@ -69,7 +70,18 @@ async function catchUp(m,now){
 }
 function accept(data){
   if(data?.algorithmVersion!==ALGORITHM_VERSION||!Object.keys(coins).every(s=>data.coins?.[s]?.issue)||
-    data.generated<=(snapshot?.generated??0))return
+    !Number.isFinite(data.generated)||data===snapshot||data.generated<(snapshot?.generated??0))return
+  if(data.generated===snapshot?.generated){
+    // 同一批次只更新来源数据。保留当时锁定的方向、题目、分钟游标和盘中触及。
+    for(const [s,m] of Object.entries(snapshot.coins)){
+      const next=data.coins[s]
+      if(next.issue.id!==m.issue.id)continue
+      for(const key of ['cascade','points','depths','interests','whales','loans','funding'])m[key]=next[key]
+      m.extras={...m.extras,liquidations:next.extras?.liquidations}
+    }
+    render()
+    return
+  }
   snapshot=data
   const later=risk?.breakAt>data.risk?.breakAt
   risk=later?{...data.risk,breakAt:risk.breakAt,breakSource:risk.breakSource,
@@ -87,20 +99,29 @@ async function sync(initial=false){
   if(busy||document.hidden)return
   busy=true
   try{
-    const response=await (initial?window.firstMarketData:fetch('latest.json',{cache:'no-store',signal:AbortSignal.timeout(12000)})).catch(()=>null)
-    if(response?.ok){
-      const data=await response.json().catch(()=>null)
-      accept(data)
-      if(snapshot===data)try{localStorage.setItem('market5',JSON.stringify(data))}catch{}
+    let data
+    if(initial){
+      const response=await window.firstMarketData.catch(()=>null)
+      if(response?.ok)data=await response.json().catch(()=>null)
+    }else{
+      const result=await pollSnapshot(snapshot).catch(()=>null)
+      data=result?.snapshot
+      refresh={at:Date.now(),bytes:result?.bytes,failed:!data}
     }
-    if(!snapshot)try{accept(JSON.parse(localStorage.getItem('market5')))}catch{}
+    if(data&&data!==snapshot){
+      accept(data)
+      if(snapshot)try{localStorage.setItem('market6',JSON.stringify(snapshot))}catch{}
+    }
+    if(!snapshot)try{accept(JSON.parse(localStorage.getItem('market6')))}catch{}
     if(!snapshot){
       get('forecast').innerHTML='<div class="empty">数据不够，不下结论。等待云端快照。</div>'
       return
     }
     const now=Date.now()
-    await Promise.all([mobileBreakouts(now,risk).then(x=>{risk=x;schedule()}),
-      ...Object.values(snapshot.coins).map(m=>catchUp(m,now).then(schedule))])
+    // 慢的补线请求不占下一分钟的来源检查。
+    const previous=risk
+    mobileBreakouts(now,previous).then(x=>{if(risk===previous){risk=x;schedule()}})
+    for(const m of Object.values(snapshot.coins))catchUp(m,now).then(schedule)
   }finally{busy=false;schedule()}
 }
 render()

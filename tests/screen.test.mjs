@@ -21,15 +21,15 @@ function sample(){
 const clean=h=>h.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ')
 const point=(price,usd,kind)=>({price,side:1,kind,usd})
 const sources={estimate:now,loan:now,whale:now}
-const depth={time:now,mid:100,low:98,high:103,tick:.1,asks:[[100.1,2],[100.4,5],[100.7,40],[100.9,51],[101,54],[102,98],[103,150]],bids:[]}
+const depth={source:'币安永续',time:now,mid:100,low:98,high:103,tick:.1,asks:[[100.1,2],[100.4,5],[100.7,40],[100.9,51],[101,54],[102,98],[103,150]],bids:[]}
 test('七美元的借贷即使比挂单大也不能上第一屏',()=>{
-  const map=cascades(100,[point(100.1,7,'loan'),point(100.4,1200000,'whale'),point(102,3000000,'estimate')],sources,depth)
+  const map=cascades(100,[point(100.1,7,'loan'),point(100.4,1200000,'whale'),point(102,3000000,'whale')],sources,{...depth,source:'Hyperliquid 永续'})
   assert.equal(map.up.first?.price,100.4)
 })
-test('同格跨过下一堆的金额不能提前使用，刚好到下一堆也不计入',()=>{
-  const map=cascades(100,[point(100.1,10,'loan'),point(100.4,4,'loan'),point(100.7,2000000,'loan'),
+test('不同所金额不能提前使用，刚好到下一堆也不计入',()=>{
+  const map=cascades(100,[point(100.1,10,'estimate'),point(100.4,4,'estimate'),point(100.7,2000000,'loan'),
     point(100.9,4000000,'loan'),point(100.7,500000,'whale'),point(102,2000000,'estimate')],sources,depth)
-  const pile=map.up.piles.find(p=>p.kind==='loan')
+  const pile=map.up.piles.find(p=>p.kind==='estimate')
   assert.equal(pile.usd,14)
   assert.equal(pile.enough,false)
 })
@@ -49,7 +49,7 @@ test('第一行同时标明过期持仓和停算，其他场所仍可用',()=>{
 })
 test('起价在两档之间，计入还没吃完的一档，不借用后面才爆的仓位',()=>{
   const book={...depth,asks:[[100.1,10],[100.4,500010],[100.7,600010],[101,600010],[102,600010]]}
-  const map=cascades(100,[point(100.2,110000,'loan'),point(100.6,900000,'loan'),point(100.7,300000,'whale')],sources,book)
+  const map=cascades(100,[point(100.2,110000,'estimate'),point(100.6,900000,'estimate'),point(101.1,300000,'estimate')],sources,book)
   assert.equal(map.up.piles[0].cost,600000)
   assert.equal(map.up.piles[0].reachable,110000)
   assert.equal(map.up.first,null)

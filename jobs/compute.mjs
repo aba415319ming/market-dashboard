@@ -32,7 +32,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
         rows:score?.rows?.map(({count,hits,probabilitySum})=>({count,hits,probabilitySum}))}]
     }))
     const saved=reset?[]:state.saved?.[symbol]??[]
-    const {oi,bars,interests:input,...meta}=market, warnings=[...(market.warnings??[])]
+    const {oi,bars,interests:input,venueRanges={},...meta}=market, warnings=[...(market.warnings??[])]
     const sources=input??{binance:{time:market.oiTime,ready:market.oiReady!==false,source:market.oiSource,change:market.oiChange,
       points:market.oiReady===false?[]:estimateLiquidations(oi??[])}}
     const interests=Object.fromEntries(Object.entries(sources).map(([k,{points,...v}])=>[k,v]))
@@ -50,7 +50,7 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     const end=floor(market.time??generated)
     const confirmed=reset?null:state.checkpoints?.[symbol]
     let fixed=confirmed
-    const inputs={end,bars,minutes:bars['1m'],btcMinutes:markets.BTC.bars['1m'],btcBars:markets.BTC.bars,saved}
+    const inputs={end,bars,venueRanges,minutes:bars['1m'],btcMinutes:markets.BTC.bars['1m'],btcBars:markets.BTC.bars,saved}
     if(confirmed&&confirmed.cursor<end){
       fixed=replayMinutes({...inputs,base:confirmed,start:confirmed.cursor,final:true,record:log})
       if(fixed.cursor===confirmed.cursor)fixed=confirmed
@@ -94,21 +94,27 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     }
     for(const [kind,at] of Object.entries(since)){
       const venue=contracts[kind]
-      if(!reset&&old&&at&&(venue?interests[venue].ready&&old.interests?.[venue]?.ready&&old.interests[venue].time===at:at===batchTime(old[kind+'s']))){
+      // 没有新持仓批次时保留已扫的结果。借贷以每轮协议预言机重新算出的未清仓位为准。
+      if(kind==='loan'||!at)continue
+      if(!reset&&old&&(venue?interests[venue].ready&&old.interests?.[venue]?.ready&&old.interests[venue].time===at:at===old.whales?.at)){
         m.points=m.points.filter(p=>p.kind!==kind).concat(base.points.filter(p=>p.kind===kind))
-      }else{
-        const rows=bars['1m'].filter(b=>b.t>=since[kind])
-        const high=Math.max(...rows.map(b=>b.h)),low=Math.min(...rows.map(b=>b.l))
-        m.points=m.points.filter(p=>p.kind!==kind||sweep([p],high,low).length)
       }
+      const series=venueRanges[kind]??[]
+      const rows=series.filter(b=>b.t>=at&&b.t+M<=end)
+      if(venue&&input&&interests[venue].ready&&rows.length<(end-at)/M){
+        Object.assign(interests[venue],{ready:false,markGap:true})
+        warnings.push((interests[venue].source??venue)+'分钟标记价有缺口，停算')
+        m.points=m.points.filter(p=>p.kind!==kind)
+      }else if(rows.length)m.points=sweep(m.points,Math.max(...rows.map(b=>b.h)),Math.min(...rows.map(b=>b.l)),kind)
     }
     for(const k of keys)if(m.book[k]&&fixed?.book?.[k])m.book[k].score=fixed.book[k].score
     if(m.price&&!m.stale&&!gap&&generated-m.time<5*M)advance(m,snapshot.coins.BTC,{minutes:bars['1m']})
     m.issue={id:symbol+'-'+algorithmVersion+'-'+generated,time:generated,inputs:{
-      price:m.time,ratio:m.ratioTime??null,depth:m.depth?.time??null,whales:m.whales?.at??null,loans:m.loans?.at??null,
+      price:m.time,ratio:m.ratioTime??null,...Object.fromEntries(Object.entries(m.depths??{}).map(([k,v])=>['depth_'+k,v.time])),whales:m.whales?.at??null,loans:m.loans?.at??null,
       funding:m.funding?.time??null,...Object.fromEntries(Object.entries(interests).map(([k,v])=>[k,v.time??null])),
       ...Object.fromEntries(keys.map(k=>[k,m.bars[k].length?m.bars[k].at(-1).t+span[k]:null]))}}
     m.cascade=buildMap(m,generated)
+    if(m.depths)m.depths=Object.fromEntries(Object.entries(m.depths).map(([kind,{source,time,low,high}])=>[kind,{source,time,low,high}]))
     for(const key of keys){
       const r=m.book[key],d=selected(r)
       if(d?.ok)d.inputs={...m.issue.inputs,signal:d.at,signalRatio:d.version==='A'?d.ratioAt??null:null}
@@ -129,8 +135,9 @@ export function compute({markets,chain,previous={},state={},generated,fingerprin
     next.saved[symbol]=saved.filter(item=>item.t>(fixed?.cursor??0))
     const sample={t:generated,meta:{interests,r:m.r,ratioTime:m.ratioTime,ratioSource:m.ratioSource,whales:m.whales,loans:m.loans,
       oiTime:m.oiTime,oiReady:m.oiReady,oiSource:m.oiSource,oiChange:m.oiChange,funding:m.funding}}
-    if(changedOI)sample.estimates=m.points.filter(p=>contracts[p.kind])
-    if(!old||m.whales?.at!==old.whales?.at||batchTime(m.loans)!==batchTime(old.loans))sample.points=m.points.filter(p=>!contracts[p.kind])
+    const removed=kind=>old&&old.points.filter(p=>p.kind===kind).length>m.points.filter(p=>p.kind===kind).length
+    if(changedOI||Object.keys(contracts).some(removed))sample.estimates=m.points.filter(p=>contracts[p.kind])
+    if(!old||removed('whale')||m.whales?.at!==old.whales?.at||batchTime(m.loans)!==batchTime(old.loans))sample.points=m.points.filter(p=>!contracts[p.kind])
     if(sample.t>(fixed?.cursor??0)&&!next.saved[symbol].some(item=>item.t===sample.t))next.saved[symbol].push(sample)
   }
   ledger.sort((a,b)=>a.t-b.t)

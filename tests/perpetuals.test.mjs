@@ -48,7 +48,7 @@ test('抽取持仓和蜡烛前检查日期边界',async t=>{
 test('缺一根时，只算已收盘且有完整行情的增量，不能跨缺口推算',()=>{
   const bars=Array.from({length:10},(_,i)=>({t:end-(10-i)*H,h:50000,l:50000,c:50000}))
   const samples=bars.map(({t},i)=>({t,oi:100+(i>=7?40:0)+(i>=8?2:0)}))
-  const calc=(b,s)=>pairedInterest('gate','Gate 永续',b,s,now)
+  const calc=(b,s)=>pairedInterest('gate','Gate 永续',b,s,now,bars)
   const gap=calc(bars,samples.toSpliced(6,1))
   assert.equal(gap.ready,true)
   assert.equal(gap.time,end)
@@ -71,6 +71,8 @@ function simulate(t,{lag=0}={}){
         String(t),'1000000',String(t===end-H?103:100),'999999999'
       ])})
     }
+    if(pathname.endsWith('/history-mark-price-candles'))return Response.json({code:'0',data:
+      series(+params.get('limit'),+params.get('after')-H,t=>[t,49000,49000,49000,49000,1])})
     if(pathname.endsWith('/history-candles'))return Response.json({code:'0',data:
       series(+params.get('limit'),+params.get('after')-H,t=>[t,49000,49000,49000,49000,0,0,1,1])})
     if(pathname.endsWith('/BTC_USDT'))return Response.json({name:'BTC_USDT',quanto_multiplier:'.001'})

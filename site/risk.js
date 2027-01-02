@@ -98,7 +98,10 @@ export function breakHeadline(r,now) {
 
 export function riskHeadline(r,now) {
   const news=r?.news?.find(n=>recent(n.time,now,D))
-  const jumps=(r?.alerts??[]).filter(a=>a.kind!=='news'&&a.kind!=='break'&&recent(a.time,now,2*H))
+  const jumps=(r?.alerts??[]).filter(a=>{
+    const item=a.kind==='oil'?r.oil:r.odds?.find(q=>q.kind===a.kind)
+    return a.kind!=='news'&&a.kind!=='break'&&recent(a.time,now,Math.min(item?.ttl??2*H,2*H))
+  })
   const newsText=news?time(news.time)+' '+news.topic:''
   if(newsText&&jumps.length>1)return newsText+' · '+(jumps.some(a=>a.kind==='oil')?'油价和赔率':'多项赔率')+'异动'
   const head=jumps.slice(0,2).map(a=>a.title.replace(' 1小时 ','').replace('个百分点','点')).join(' · ')
@@ -122,6 +125,7 @@ export function riskLines(r,now){
     '跟踪 Polymarket 二元问题的“是”报价，按近期成交量选题，非客观概率。'
   ]
   for(const item of r?.odds??[]){
+    if(item.missing){lines.push(item.label+'　'+item.missing);continue}
     const value=Number.isFinite(item.value)?pct(item.value,1):'没取到'
     lines.push(item.label+'　'+(item.question??'')+'　'+value+' · '+dated(item.time,now,item.ttl)+
       (Number.isFinite(item.change)?'，1 小时 '+(item.change>0?'+':'')+number(item.change*100,1)+' 个百分点':'，1 小时变动没取到'))

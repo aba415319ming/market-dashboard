@@ -8,6 +8,7 @@ import {collectRisk} from './risk.mjs'
 import {questionFrom,trackQuestions} from './questions.mjs'
 import {collectChain} from './chain.mjs'
 import {compute} from './compute.mjs'
+import {timetable} from '../site/refresh.js'
 import {markdown} from './report.mjs'
 import {coins,H,M} from '../site/config.js'
 import {selected,batchTime} from '../site/engine.js'
@@ -50,7 +51,7 @@ const chain=await getChain(markets)
 const needRefresh=Object.entries(markets).some(([s,m])=>!m.time||Date.now()-m.time>=M||
   Math.floor(Date.now()/H)!==Math.floor(m.time/H)||[chain[s]?.whales,chain[s]?.loans].some(r=>batchTime(r)>m.time))
 if(needRefresh)await Promise.all([refreshMarkets(markets),...Object.values(markets).map(async m=>{
-  m.depth=await loadDepth(m.symbol)??m.depth
+  m.depths={...m.depths,...await loadDepth(m.symbol)}
 })])
 const generated=Date.now()
 const size=Number(process.env.SIZE_KIB)||null
@@ -89,7 +90,7 @@ for(const payload of [snapshot,next,ledger]){
 const md=markdown(snapshot)
 await mkdir(output,{recursive:true})
 await cp('site',output+'/site',{recursive:true})
-for(const [name,value] of Object.entries({'latest.md':md,'latest.json':JSON.stringify(snapshot),'state.json':JSON.stringify(next)}))
+for(const [name,value] of Object.entries({'sources.json':JSON.stringify(timetable(snapshot)),'latest.md':md,'latest.json':JSON.stringify(snapshot),'state.json':JSON.stringify(next)}))
   await writeFile(output+'/site/'+name,value)
 await writeFile(output+'/rows',ledger.map(x=>JSON.stringify(x)).join('\n')+'\n')
 console.log('快照核对通过，记录 '+ledger.length+' 行')

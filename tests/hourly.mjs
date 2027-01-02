@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {mkdir,readdir,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
-import {historicalInterest} from '../jobs/markets.mjs'
+import {historicalInterest,venueRanges} from '../jobs/markets.mjs'
 import {H,M,jst,layers,shortDate} from '../site/config.js'
 import {readBreakouts} from '../site/risk.js'
 import {buildMap,esc} from '../site/cascade.js'
@@ -40,19 +40,19 @@ for(const [i,s] of symbols.entries()){
 }
 
 // 发布时封存档位。旧快照的起点、极值、转向价、盘口和链上数据只取发布时已有的。
-function atRelease(s,symbol){
+async function atRelease(s,symbol){
   const m={...s.coins[symbol]},t=s.generated
   assert.ok(m.time<=t)
-  const extras=asOf[symbol](t)
+  const extras=asOf[symbol](t),ranges=await venueRanges(symbol,minute(t))
   m.points=m.points.filter(p=>!contracts[p.kind])
   m.interests={binance:{time:m.oiTime,ready:false}}
   assert.ok(!m.oiTime||t-m.oiTime>2*H,'区间内出现新鲜的币安持仓，须按实际快照保留')
   for(const [key,{points,...item}] of Object.entries(extras)){
     assert.ok(item.ready&&item.time<=hour(t)&&item.time>=t-2*H,symbol+' '+key+' '+jst(t)+' 历史持仓缺失')
     m.interests[key]=item
-    const bars=prices[symbol].filter(x=>x.t>=item.time&&x.t+M<=t)
-    const h=Math.max(m.price,...bars.map(b=>b.h)),l=Math.min(m.price,...bars.map(b=>b.l))
-    m.points.push(...sweep(points,h,l))
+    const bars=ranges[key].filter(x=>x.t>=item.time&&x.t+M<=t)
+    const h=Math.max(...bars.map(b=>b.h)),l=Math.min(...bars.map(b=>b.l))
+    m.points.push(...sweep(points,h,l,key))
   }
   m.cascade=buildMap(m,t)
   for(const p of [m.cascade.up.first,m.cascade.down.first]){
@@ -60,7 +60,8 @@ function atRelease(s,symbol){
   }
   return m
 }
-const archives=snapshots.map(s=>({...s,coins:Object.fromEntries(symbols.map(k=>[k,atRelease(s,k)]))}))
+const archives=[]
+for(const s of snapshots)archives.push({...s,coins:Object.fromEntries(await Promise.all(symbols.map(async k=>[k,await atRelease(s,k)])))})
 
 // 手机只能使用发布后的区间。跨越发布时刻的第一分钟只取收盘，不引入发布前高低。
 function livePrice(m,issue,now){

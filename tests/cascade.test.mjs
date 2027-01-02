@@ -6,7 +6,7 @@ import {advance,sourceTimes} from '../site/engine.js'
 import {buildMap,pushText,cascadeHTML,backgroundRows} from '../site/cascade.js'
 const now=Date.UTC(2027,0,1,6),sources={estimate:now,whale:now,loan:now}
 const point=(price,usd,kind='estimate')=>({price,side:price>100?1:-1,kind,usd})
-const depth={time:now,mid:100,tick:1,low:96,high:104,bids:[[99,10],[98,120],[97,140],[96,160]],
+const depth={source:'币安永续',time:now,mid:100,tick:1,low:96,high:104,bids:[[99,10],[98,120],[97,140],[96,160]],
   asks:[[101,10],[102,40],[103,250000],[104,400000]]}
 
 test('每侧 15 格，边界不重复，三类和两边均不相加，按实际起点排序',()=>{

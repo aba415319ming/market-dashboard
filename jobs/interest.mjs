@@ -1,6 +1,6 @@
 import { H, D, M } from '../site/config.js'
 import { estimateLiquidations } from '../site/rules.js'
-import { binance, gate, firstLive, json, permitted } from '../site/venues.js'
+import { binance, gate, okx, hyperliquid, firstLive, json, permitted } from '../site/venues.js'
 
 const positive=x=>Number.isFinite(x)&&x>0
 const read=url=>json(url,{signal:AbortSignal.timeout(5000)}).catch(()=>null)
@@ -45,11 +45,13 @@ export async function loadInterest(symbol,hours,now,seed=[],metrics=[]) {
 }
 
 // 每家以自己的价格、基础币持仓增减估算。只有过期时间、相对变化和聚合价带离开采集过程。
-export function venueEstimate(kind,source,data,now){
+export function venueEstimate(kind,source,data,now,marks=[]){
   const {oi,oiTime:time,oiReady,oiChange}=data
-  const ready=!!oiReady&&Number.isSafeInteger(time)&&time<=now&&now-time<=2*H
-  const points=ready?estimateLiquidations(oi).map(p=>({...p,kind})):[]
-  return {source,time,ready,change:ready?oiChange:null,points}
+  const times=new Set(marks.map(row=>row.t))
+  const missing=oiReady&&oi.some(row=>row.h>0&&!times.has(row.t))
+  const ready=!!oiReady&&!missing&&Number.isSafeInteger(time)&&time<=now&&now-time<=2*H
+  const points=ready?estimateLiquidations(oi,oi,marks).map(p=>({...p,kind})):[]
+  return {source,time,ready,change:ready?oiChange:null,points,...(missing&&{markGap:true})}
 }
 
 // K 线中断后只用连续的最近一段。缺持仓的一小时照扫已触发的价位，不跨缺口补差。
@@ -72,11 +74,11 @@ function pairHours(closes,open,now){
 }
 
 // OKX 和 Gate 的 1h 时间都指区间起点，值与同一小时最后一根 5m 的持仓对齐。
-export function pairedInterest(kind,source,bars,samples,now){
+export function pairedInterest(kind,source,bars,samples,now,marks){
   const end=Math.floor(now/H)*H
   const closes=new Map(bars.filter(b=>b.t+H<=end&&b.t%H===0&&[b.l,b.h,b.c].every(positive)&&b.l<=b.c&&b.c<=b.h).map(b=>[b.t,b]))
   const open=new Map(samples.filter(x=>x.t+H<=end&&x.t%H===0&&positive(x.oi)).map(x=>[x.t,x.oi]))
-  return venueEstimate(kind,source,pairHours(closes,open,now),now)
+  return venueEstimate(kind,source,pairHours(closes,open,now),now,marks)
 }
 
 // 近到远存 [该格最外价, 从最佳价开始的累计名义美元]，不保留订单或合约数量。
@@ -125,13 +127,29 @@ async function binanceBook(symbol) {
   return data?book(data,'币安永续',data.T,null,1):null
 }
 
-// 只取一份盘口，绝不跨场所拼接或外推。先比两侧都能看到的范围，再比精细程度。
-export async function loadDepth(symbol,now=Date.now()) {
-  const fresh=b=>b&&b.time>=now-2*M&&b.time<=now+30_000?b:null
-  const coverage=b=>Math.min(.15,1-b.low/b.mid,b.high/b.mid-1)
-  const first=fresh(await gateBook(symbol).catch(()=>null))
-  if(first&&coverage(first)>=.15)return first
-  const second=fresh(await binanceBook(symbol).catch(()=>null))
-  if(!first||!second)return first??second
-  return coverage(second)>=coverage(first)?second:first
+// https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-order-book
+async function okxBook(symbol){
+  const api=okx(symbol),[contract,orders]=await Promise.all([read(api.contract),read(api.depth)])
+  const spec=contract?.data?.find(x=>x.instId===api.id),data=orders?.data?.[0]
+  if(spec?.ctValCcy!==symbol||!data)return null
+  return book(data,'OKX 永续',+data.ts,null,+spec.ctVal*Number(spec.ctMult||1))
+}
+
+// https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint
+async function hyperBook(symbol){
+  const data=await json(hyperliquid().info,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({type:'l2Book',coin:symbol}),signal:AbortSignal.timeout(5000)})
+  if(data?.coin!==symbol)return null
+  const [bids,asks]=data.levels.map(rows=>rows.map(r=>[r.px,r.sz]))
+  return book({bids,asks},'Hyperliquid 永续',data.time,null,1)
+}
+
+// 每家只提供自己的盘口，单家请求失败不影响其他场所。
+export async function loadDepth(symbol,now=Date.now()){
+  const loaders={gate:gateBook,estimate:binanceBook,okx:okxBook,whale:hyperBook}
+  const books=await Promise.all(Object.entries(loaders).map(async ([kind,load])=>{
+    const value=await load(symbol).catch(()=>null)
+    return value&&value.time>=now-2*M&&value.time<=now+30_000?[kind,value]:null
+  }))
+  return Object.fromEntries(books.filter(Boolean))
 }

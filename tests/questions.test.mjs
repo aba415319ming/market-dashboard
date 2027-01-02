@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {H,M} from '../site/config.js'
+import {H,M,ALGORITHM_VERSION} from '../site/config.js'
 import {selected} from '../site/engine.js'
 import {recordSummary,recordLines} from '../site/records.js'
 import {questionFrom,trackQuestions} from '../jobs/questions.mjs'
@@ -93,14 +93,14 @@ test('不看发题前的极值，有缺口不算未到，同分钟两边均碰�
 })
 
 test('不把截止后的触价计到旧题，24 小时未到单列；题号分币种，历史不复用未来价格',()=>{
-  const seed=run()
-  const eth=run({symbol:'ETH',price:1601.05})
+  const seed=run({v:ALGORITHM_VERSION})
+  const eth=run({v:ALGORITHM_VERSION,symbol:'ETH',price:1601.05})
   assert.notEqual(seed.q.current[0].id,eth.q.current[0].id)
-  const done=run({prior:seed,at:t+25*H,minutes:bars(1500,{1440:{h:54000}},true)})
-  assert.equal(done.q.versions[5][24].miss,1)
-  assert.equal(done.q.versions[5][24].right,0)
+  const done=run({v:ALGORITHM_VERSION,prior:seed,at:t+25*H,minutes:bars(1500,{1440:{h:54000}},true)})
+  assert.equal(done.q.versions[ALGORITHM_VERSION][24].miss,1)
+  assert.equal(done.q.versions[ALGORITHM_VERSION][24].right,0)
   assert.match(recordSummary(done.snapshot.coins.BTC),/未到/)
-  assert.match(recordLines(done.snapshot.coins.BTC).join(' '),/第 5 版/)
+  assert.match(recordLines(done.snapshot.coins.BTC).join(' '),new RegExp('第 '+ALGORITHM_VERSION+' 版'))
 })
 
 test('换算分钟不判题，亲见币安实时成交先暂记，旧版提醒跨版继续核准',()=>{

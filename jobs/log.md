@@ -101,7 +101,7 @@ for (const sample of [all, all.slice(-30)]) {
 | `sigma`、`m`、`r` | 每单位对数波动率、标准化动量、多空人数比在最近 720 小时的分位 |
 | `routes`、`miss` | 四项依次为先到上面再往上、先到上面又回头、先到下面又回头、先到下面再往下。另列 30 个单位内上下首档都没碰到的概率 |
 | `lastBar` | K 线对象。`t` 为起点，`o/h/l/c` 为开、高、低、收，`v` 为成交额，`source` 为来源 |
-| `source`、`sources` | 单一报价来源，或各输入的「来源、时间」数组。`price/bars/ratio/openInterest/funding/whales/loans/flows` 分别是价格、K 线、人数、币安持仓、费率、大户、借贷、流入流出。`okx/gate` 分别是 OKX 持仓、Gate 持仓。输入中的 `depth` 为盘口时间 |
+| `source`、`sources` | 单一报价来源，或各输入的「来源、时间」数组。`price/bars/ratio/openInterest/funding/whales/loans/flows` 分别是价格、K 线、人数、币安持仓、费率、大户、借贷、流入流出。`okx/gate` 分别是 OKX 持仓、Gate 持仓。输入中的 `depth` 为盘口时间，第 6 版起分列 `depth_estimate`、`depth_gate`、`depth_okx` 和 `depth_whale` |
 | `fingerprint`、`rules` | 完整规则指纹及差量行中的前 12 位 |
 | `reasons`、`alternate` | `good` 和 `bad` 为支持、反对理由。中层的另一种判断放在 `alternate`，沿用主行算法代次 |
 | `reason`、`missing` | 暂停判断的原因、漏采的快照说明。两者均不产生胜负 |
